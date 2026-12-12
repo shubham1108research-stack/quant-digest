@@ -1,0 +1,57 @@
+name: R2 state.db Backup (read-only)
+
+# Downloads state.db and state.db.prev from R2 and keeps them as a dated run
+# artifact. READ ONLY: get_object / head_object only -- nothing in the bucket
+# is written, copied or deleted. Run it before anything that pushes state.db,
+# since every push rotates the old live copy into .prev and drops the old .prev.
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install boto3
+      - name: Download state.db and state.db.prev
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          mkdir -p backup
+          python - <<'PY'
+          import os, hashlib, boto3
+          from botocore.config import Config
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3",
+              endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+              aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+              aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+              region_name="auto", config=Config(retries={"max_attempts": 5}))
+          with open("backup/MANIFEST.txt", "w") as man:
+              for key in ("state.db", "state.db.prev"):
+                  head = cli.head_object(Bucket=b, Key=key)
+                  out = f"backup/{key}"
+                  cli.download_file(b, key, out)
+                  size = os.path.getsize(out)
+                  assert size == head["ContentLength"], (key, size, head["ContentLength"])
+                  sha = hashlib.sha256(open(out, "rb").read()).hexdigest()
+                  line = f"{key}\t{size}\tlast_modified={head['LastModified'].isoformat()}\tsha256={sha}"
+                  print(line); man.write(line + "\n")
+          PY
+          python -c "import sqlite3;[print(f, sqlite3.connect(f'backup/{f}').execute('pragma quick_check').fetchone()[0]) for f in ('state.db','state.db.prev')]"
+          echo "STAMP=$(date -u +%Y%m%dT%H%MZ)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: r2-state-db-backup-${{ env.STAMP }}
+          path: backup/
+          retention-days: 90
+          compression-level: 6
