@@ -1,0 +1,40 @@
+name: Score Pool Shortlist (no state.db)
+
+# Runs the archive's LLM rubric over data/macro_shortlist.ndjson.gz and returns
+# the scores as a run artifact. Does NOT pull or push state.db, touch R2, or
+# commit anything: the output exists only as the artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Papers to score (0 = all)"
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  score:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Score the shortlist
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+        run: |
+          python tools/score_shortlist.py --input data/macro_shortlist.ndjson.gz \
+            --out out/shortlist_scores.ndjson --limit ${{ github.event.inputs.limit || 0 }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shortlist-scores-${{ github.run_id }}
+          path: out/
+          retention-days: 90
