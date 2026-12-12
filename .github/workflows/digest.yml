@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   digest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-latest is 26.04, unsupported by playwright 1.60
     # Hard backstop: the code has its own time budgets (collection fail-fasts,
     # LLM triage/consensus cap at ~65min total), so a healthy run finishes in
     # well under an hour. This ceiling just ensures a pathological wedge fails in
