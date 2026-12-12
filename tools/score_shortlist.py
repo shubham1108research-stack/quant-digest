@@ -25,6 +25,28 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import config  # noqa: E402
 import llm     # noqa: E402
 
+# ---- FREE-PROVIDER CHAIN, this script only (llm.py is untouched) ----------
+# The paid chain (OpenAI, OpenRouter paid) is out of credit. llm.py dropped
+# these providers because they once answered silently in place of the intended
+# model; here every record carries `scored_by` (provider) AND `scored_model`
+# (exact model id), so each judgement stays attributable.
+OPENROUTER_FREE_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+MODEL_OF = {"mistral": config.MISTRAL_MODEL, "gemini": config.LLM_MODEL,
+            "groq": config.GROQ_MODEL, "openrouter_free": OPENROUTER_FREE_MODEL}
+
+
+def _rank_openrouter_free(batch, log):
+    config.OPENROUTER_MODEL = OPENROUTER_FREE_MODEL
+    return llm._rank_openrouter(batch, log)
+
+
+llm._PROVIDERS = [("mistral", llm._rank_mistral), ("gemini", llm._rank_gemini),
+                  ("groq", llm._rank_groq), ("openrouter_free", _rank_openrouter_free)]
+llm._VOTE_PROVIDERS = list(llm._PROVIDERS)
+llm._KEY_ENVS = ("MISTRAL_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY",
+                 "OPENROUTER_API_KEY")
+config.LLM_CONCURRENCY = 2          # free tiers rate-limit hard; fewer in flight
+
 FIELDS = ("relevance", "relevance_category", "relevance_posterior",
           "generality", "contribution", "testability", "novelty_type",
           "novelty_posterior", "antecedent_match", "rank_score",
@@ -69,7 +91,7 @@ def main():
     config.LLM_CONSENSUS_BUDGET_S = 0
 
     written = set()
-    sleeves, cats = collections.Counter(), collections.Counter()
+    sleeves, cats, models = collections.Counter(), collections.Counter(), collections.Counter()
 
     def persist(batch):
         with out.open("a", encoding="utf-8") as fh:
@@ -79,8 +101,10 @@ def main():
                 written.add(it["uid"])
                 rec = {"uid": it["uid"], "pool_sleeve": it.get("pool_sleeve")}
                 rec.update({k: it[k] for k in FIELDS if k in it})
+                rec["scored_model"] = MODEL_OF.get(it.get("scored_by"), it.get("scored_by"))
                 fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
                 cats[it.get("relevance_category")] += 1
+                models[rec["scored_model"]] += 1
                 for s in it.get("sleeves") or []:
                     sleeves[s] += 1
         log(f"[shortlist] {len(written)} scored so far")
@@ -90,6 +114,7 @@ def main():
     log(f"[shortlist] done: {len(written)} of {len(items)} scored")
     log(f"[shortlist] relevance_category: {dict(cats)}")
     log(f"[shortlist] LLM sleeves: {dict(sleeves.most_common())}")
+    log(f"[shortlist] scored by model: {dict(models)}")
 
 
 if __name__ == "__main__":
