@@ -30,6 +30,7 @@ exists.
 
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import sqlite3
@@ -206,10 +207,64 @@ def _ft_healthy(p) -> tuple[bool, str]:
     return True, f"{n/1e6:.1f} MB, {len(members):,} papers"
 
 
+FT_LOCALONLY = FT_DIR / ".localonly"
+
+
 def _ft_tar(dest) -> None:
-    import tarfile                                    # noqa: PLC0415
+    """Tar docs/ft for upload, MINUS anything docs/ft/.localonly names.
+
+    WHY THE EXCLUSION EXISTS. This tarball is pulled at deploy time and its
+    passages are shipped to the browser and posted to the Ask API, so every
+    member of it is PUBLISHED. tools/core_passages.py writes ~9,500 papers'
+    body text into docs/ft/ so Ask can answer at full depth on a developer's
+    machine, and 91.5% of that corpus came from Sci-Hub. Publishing it from a
+    public site is not something this repo does.
+
+    So the writer records every file it creates in docs/ft/.localonly and
+    this function skips them. It is an explicit list, checked at push time,
+    rather than a convention someone has to remember -- and it was a list
+    precisely because `tf.add(FT_DIR, arcname="ft")` swept up the whole
+    directory and would have published the lot.
+
+    index.json IS REBUILT HERE, not copied. The one on disk lists everything
+    local so Ask can find it; shipping that would advertise ~9,500 papers
+    whose files are not in the tarball, and the site would show full-text
+    markers for papers it then fails to fetch.
+    """
+    import io as _io                                   # noqa: PLC0415
+    import tarfile                                     # noqa: PLC0415
+
+    local = set()
+    if FT_LOCALONLY.exists():
+        local = {ln.strip() for ln
+                 in FT_LOCALONLY.read_text(encoding="utf-8").splitlines()
+                 if ln.strip()}
+    n_skip = 0
     with tarfile.open(dest, "w:gz", compresslevel=6) as tf:
-        tf.add(FT_DIR, arcname="ft")
+        uids, pdfs = [], {}
+        for f in sorted(FT_DIR.glob("*.json")):
+            if f.name == "index.json":
+                continue
+            if f.name in local:
+                n_skip += 1
+                continue
+            tf.add(f, arcname="ft/" + f.name)
+            try:
+                j = json.loads(f.read_text(encoding="utf-8"))
+            except Exception:                          # noqa: BLE001
+                continue
+            u = j.get("uid") or f.stem
+            uids.append(u)
+            if j.get("pdf"):
+                pdfs[u] = j["pdf"]
+        payload = json.dumps({"n": len(uids), "uids": uids,
+                              "pdfs": pdfs}).encode("utf-8")
+        info = tarfile.TarInfo("ft/index.json")
+        info.size = len(payload)
+        tf.addfile(info, _io.BytesIO(payload))
+    if n_skip:
+        log(f"[dbsync] ft: EXCLUDED {n_skip:,} local-only paper(s) named in "
+            f"{FT_LOCALONLY}; tarball carries {len(uids):,}")
 
 
 PDF_DIR = pathlib.Path("pdfs")

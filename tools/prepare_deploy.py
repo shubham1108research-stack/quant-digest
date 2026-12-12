@@ -158,6 +158,54 @@ def main():
     shards = len(list((docs / "abs").glob("*.json"))) if (docs / "abs").exists() else 0
     print(f"    abs/         {shards} shards", flush=True)
 
+    # CLOUDFLARE REFUSES ANY FILE OVER 25 MiB, and this step has always
+    # printed the sizes without ever acting on them. That was survivable while
+    # the archive was 12,420 papers; the pool ingest takes it past 23,000 and
+    # bm25.bin grows with the full-text corpus, not the paper count.
+    #
+    # The failure mode is the usual one: wrangler uploads what it can, fetch()
+    # on the missing file resolves anyway, and the portal comes up with one
+    # retrieval channel silently gone. Better to fail here, where the message
+    # names the file.
+    # Measured at 23,412 items and 11,891 full-text papers, bm25.bin is
+    # 46.1 MiB -- nearly double the limit. The old behaviour was to print that
+    # number and deploy anyway.
+    #
+    # Split into a hard failure and a warning on purpose. The artefacts this
+    # script BUILDS are its responsibility and a deploy without one of them is
+    # broken, so those exit non-zero. Anything else large under docs/ is
+    # usually a gitignored local store (practitioner.zip, practitioner_pdf/)
+    # that a clean CI checkout does not have, and failing CI over a file that
+    # is not there would be nonsense -- but it would still break a deploy run
+    # from that tree, so it is said out loud.
+    LIMIT = 25 * 1024 * 1024
+    owned = {"vec.bin", "vec.json", "edges.bin", "bm25.bin", "bm25.json",
+             "map.json", "artifacts.json", "data.json", "cot.json"}
+    fatal, warn = [], []
+    for f in sorted(docs.rglob("*")):
+        if not f.is_file() or f.stat().st_size <= LIMIT:
+            continue
+        rel = f.relative_to(docs)
+        (fatal if (f.name in owned and f.parent == docs) else warn).append(
+            (rel, f.stat().st_size))
+    for rel, sz in warn:
+        print(f"[prepare] WARNING: docs/{rel} is {sz/1048576:.1f} MiB, over "
+              f"Cloudflare's 25 MiB limit. Not built here -- if it is a local "
+              f"store, a clean checkout will not have it; if it is deployed, "
+              f"it will be rejected.", flush=True)
+    if fatal:
+        print("\n[prepare] FAILED: artefacts over Cloudflare's 25 MiB "
+              "per-file limit. wrangler drops them, fetch() on the missing "
+              "file still resolves, and the portal comes up with a retrieval "
+              "channel silently gone:", flush=True)
+        for rel, sz in fatal:
+            print(f"    {str(rel):<16} {sz/1048576:.1f} MiB", flush=True)
+        print("    For bm25.bin, tighten --df-max-frac: high-df terms carry "
+              "most of the postings and almost none of the IDF.", flush=True)
+        sys.exit(1)
+    print("[prepare] built artefacts are within Cloudflare's 25 MiB limit",
+          flush=True)
+
 
 if __name__ == "__main__":
     main()

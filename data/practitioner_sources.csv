@@ -1,46 +1,126 @@
-n,source,domain,category,status,notes
-1,Alpha Architect,alphaarchitect.com,Quant research blog,wired,RSS (PRACTITIONER_FEEDS)
-2,Macrosynergy,macrosynergy.com,Macro quant,manual only,WAF refuses runner IPs; robots 403. tools/backfill_macrosynergy.py
-3,Finominal (ex-FactorResearch),finominal.com,Factor research,not wired,
-4,Robeco,robeco.com,Quant / factor,not wired,
-5,Quantpedia,quantpedia.com,Strategy library,wired,RSS
-6,Newfound / Flirting with Models,blog.thinknewfound.com,Quant research,wired,RSS
-7,Robot Wealth,robotwealth.com,Systematic trading,not wired,
-8,Two Centuries Investments,twocenturies.com,Factor research,not wired,
-9,Elm Wealth,elmwealth.com,Sizing / allocation,not wired,
-10,Meb Faber / Cambria,mebfaber.com,"Trend, allocation",not wired,
-11,OSAM,osam.com,Factor research,not wired,may have stopped publishing post-Franklin
-12,Quantitativo,quantitativo.com,Systematic trading,not wired,
-13,Six Figure Investing,sixfigureinvesting.com,Vol / options,not wired,
-14,SqueezeMetrics,squeezemetrics.com,Options flows,not wired,
-15,Quantica Capital,quantica-capital.com,CTA research,not wired,no CTA-manager research source wired today
-16,Man Institute / AHL,man.com/insights,CTA / multi-strat,wired,Playwright (FIRM_SITES)
-17,Campbell & Company,campbell.com,CTA,not wired,
-18,Aspect Capital,aspectcapital.com,CTA,not wired,
-19,Graham Capital,grahamcapital.com,Macro / CTA,not wired,
-20,Welton,welton.com,CTA,not wired,
-21,Winton,winton.com,CTA,not wired,cadence has dropped
-22,AQR,aqr.com,Firm research,wired,sitemap (551 articles) + Playwright
-23,Research Affiliates,rafi.com,Firm research,wired,sitemap (9) + Playwright
-24,Acadian,acadian-asset.com,Firm research,wired,sitemap (221)
-25,Verdad,verdadcap.com,Firm research,wired,sitemap (446) + RSS; RSS quiet since 2026-05-04
-26,GMO,gmo.com,Firm research,not wired,
-27,PIMCO,pimco.com,Firm research,not wired,
-28,State Street Associates,ssga.com,Firm research,not wired,
-29,Northern Trust,northerntrust.com,Firm research,not wired,
-30,Amundi Research Center,research-center.amundi.com,Alt risk premia,not wired,
-31,Bank of England - Bank Underground,bankunderground.co.uk,Official sector,not wired,closest official-sector analogue to Macrosynergy
-32,NY Fed Liberty Street Economics,libertystreeteconomics.newyorkfed.org,Official sector,wired,RSS; highest-volume macro source
-33,BIS Working Papers,bis.org,Official sector,wired,RSS 1.0/RDF (doclist/wppubls.rss)
-34,FEDS Notes,federalreserve.gov,Official sector,not wired,
-35,ECB Research Bulletin,ecb.europa.eu,Official sector,not wired,
-36,IMF Working Papers,imf.org,Official sector,not wired,
-37,VoxEU / CEPR,cepr.org/voxeu,Academic-practitioner,not wired,"high volume, economics-wide, needs filtering"
-38,Exante Data,exantedata.com,Macro flows,not wired,partly paywalled
-39,The Macro Compass,themacrocompass.com,Macro,not wired,mostly paywalled
-40,Variant Perception,variantperception.com,Macro,not wired,mostly institutional
-41,Fathom Consulting,fathom-consulting.com,Macro,not wired,
-42,Quantocracy,quantocracy.com,Aggregator,wired,RSS
-43,QuantSeeker,quantseeker.substack.com,Aggregator,wired,core_sources.py quantseeker
-44,Papers With Backtest,paperswithbacktest.com,Strategy database,wired,"core_sources.py pwb (3,587)"
-45,SignalDoc (Chen-Zimmermann),openassetpricing.com,Signal database,wired,core_sources.py signaldoc (266)
+n,tier,source,domain,category,notes
+1,A,Quantica Capital,quantica-capital.com,CTA research,no CTA-manager research source wired today
+2,A,Man Institute / AHL,man.com,CTA / multi-strat,Playwright (FIRM_SITES); section /insights not scopable: discover() uses the bare host
+3,A,Campbell & Company,campbell.com,CTA,
+4,A,Aspect Capital,aspectcapital.com,CTA,
+5,A,Graham Capital,grahamcapital.com,Macro / CTA,
+6,A,Welton,welton.com,CTA,
+7,A,Winton,winton.com,CTA,cadence has dropped
+8,A,Bridgewater Associates,bridgewater.com,Systematic macro / CTA manager,Home — Bridgewater Associates
+9,A,Capital Fund Management,cfm.com,Systematic macro / CTA manager,Capital Fund Management CFM - Global Asset Management. - CFM
+10,A,Efficient Capital,efficient.com,Systematic macro / CTA manager,Efficient Capital | Managed Futures Investment Strategies fo
+11,A,Gresham Investment Mgmt,greshamllc.com,Systematic macro / CTA manager,Gresham Investment Management LLC
+12,A,Return Stacked Portfolio Solutions,returnstacked.com,Systematic macro / CTA manager,Home - Return Stacked® Portfolio Solutions
+13,A,Simplify Asset Management,simplify.us,Systematic macro / CTA manager,Simplify Your Access to Alternative ETFs - Build Better Port
+14,A,Unigestion,unigestion.com,Systematic macro / CTA manager,Unigestion Holding One SA — Grounded in experience driven by
+15,A,RJO Asset Management,rjoasis.com,Systematic macro / CTA manager,Strategic Investment Solutions | Managed Futures - Pooled In
+16,A,Quant Insight,quant-insight.com,Systematic macro / CTA manager,Quant Insight | Breakthrough Macro Factor Risk Models &amp; 
+17,B,Macrosynergy,macrosynergy.com,Macro quant,WAF refuses runner IPs; robots 403. tools/backfill_macrosynergy.py
+18,B,Amundi Research Center,research-center.amundi.com,Alt risk premia,
+19,B,Exante Data,exantedata.com,Macro flows,partly paywalled
+20,B,The Macro Compass,themacrocompass.com,Macro,mostly paywalled
+21,B,Variant Perception,variantperception.com,Macro,mostly institutional
+22,B,Fathom Consulting,fathom-consulting.com,Macro,
+23,B,BCA Research,bcaresearch.com,Macro research house,Home | BCA Research
+24,B,Capital Economics,capitaleconomics.com,Macro research house,Capital Economics: World-leading macroeconomic and market in
+25,B,Macro Hive,macrohive.com,Macro research house,Macro Hive -
+26,B,Turnleaf Analytics,turnleafanalytics.com,Macro research house,Home - Turnleaf Analytics | Forecasting Macro And Inflation 
+27,B,Oxford Economics,oxfordeconomics.com,Macro research house,Global Economic Forecasting &amp; Advisory | Oxford Economic
+28,B,Renaissance Macro (RenMac),go.renmac.com,Macro research house,Free Macro Newsletter - RenMac Recap
+29,B,Macro Tides,macrotides.com,Macro research house,Macro Tides | Macro-Economics &amp; Technical Analysis Exper
+30,B,Global Macro Database,globalmacrodata.com,Macro research house,Global Macro Database — Open Macroeconomic Data
+31,C,Newfound / Flirting with Models,blog.thinknewfound.com,Quant research,RSS
+32,C,Robot Wealth,robotwealth.com,Systematic trading,
+33,C,Two Centuries Investments,twocenturies.com,Factor research,
+34,C,Elm Wealth,elmwealth.com,Sizing / allocation,
+35,C,Meb Faber / Cambria,mebfaber.com,"Trend, allocation",
+36,C,Quantitativo,quantitativo.com,Systematic trading,
+37,C,Six Figure Investing,sixfigureinvesting.com,Vol / options,
+38,C,SqueezeMetrics,squeezemetrics.com,Options flows,
+39,C,Alpha in Academia,alphainacademia.com,Newsletter,RSS https://www.alphainacademia.com/feed
+40,C,Alphanume Research,alphanume-research.com,Newsletter,RSS https://www.alphanume-research.com/feed
+41,C,Blind Squirrel Macro,blindsquirrelmacro.com,Newsletter,RSS https://www.blindsquirrelmacro.com/feed
+42,C,Capital Flows,capitalflowsresearch.com,Newsletter,RSS https://www.capitalflowsresearch.com/feed
+43,C,Citrini Research,citriniresearch.com,Newsletter,RSS https://www.citriniresearch.com/feed
+44,C,Credit from Macro to Micro,creditfrommacrotomicro.substack.com,Newsletter,RSS https://creditfrommacrotomicro.substack.com/feed
+45,C,Cubic Analytics,cubicanalytics.substack.com,Newsletter,RSS https://cubicanalytics.substack.com/feed
+46,C,Cycles Edge,cyclesedge.substack.com,Newsletter,RSS https://cyclesedge.substack.com/feed
+47,C,Deer’s Newsletter,deerpointmacro.substack.com,Newsletter,RSS https://deerpointmacro.substack.com/feed
+48,C,Duality Research,dualityresearch.substack.com,Newsletter,RSS https://dualityresearch.substack.com/feed
+49,C,Empirica Research,empiricaresearch.substack.com,Newsletter,RSS https://empiricaresearch.substack.com/feed
+50,C,fx:macro,fxmacro.info,Newsletter,RSS https://www.fxmacro.info/feed
+51,C,Global Macro Method,globalmacromethod.net,Newsletter,RSS https://www.globalmacromethod.net/feed
+52,C,Harbourfront Quantitative Finance,harbourfrontquant.substack.com,Newsletter,RSS https://harbourfrontquant.substack.com/feed
+53,C,The Hermit,hermitresearch.com,Newsletter,RSS https://www.hermitresearch.com/feed
+54,C,Lay Quant's Substack,layquant.substack.com,Newsletter,RSS https://layquant.substack.com/feed
+55,C,"Long vol, short prediction models",longvolshortpredictionmodels.substack.com,Newsletter,RSS https://longvolshortpredictionmodels.substack.com/feed
+56,C,Macro Charts,macrocharts.com,Newsletter,RSS https://www.macrocharts.com/feed
+57,C,MacroEdge,macroedge.world,Newsletter,RSS https://www.macroedge.world/feed
+58,C,Macro Mornings 💡,macromornings.substack.com,Newsletter,RSS https://macromornings.substack.com/feed
+59,C,Market Macro Hub,marketmacrohub.com,Newsletter,RSS https://www.marketmacrohub.com/feed
+60,C,Macro Market Musings,markettrends.substack.com,Newsletter,RSS https://markettrends.substack.com/feed
+61,C,Mary Mount Research,marymountresearch.substack.com,Newsletter,RSS https://marymountresearch.substack.com/feed
+62,C,MetaMacro,metamacro.substack.com,Newsletter,RSS https://metamacro.substack.com/feed
+63,C,Diary of a Quant,ninjaquant.substack.com,Newsletter,RSS https://ninjaquant.substack.com/feed
+64,C,NT Quant,ntquant.substack.com,Newsletter,RSS https://ntquant.substack.com/feed
+65,C,OnlyQuants - Algorithmic Trading Strategies,onlyquants.substack.com,Newsletter,RSS https://onlyquants.substack.com/feed
+66,C,The Pareto Trading Pit,paretoquant.substack.com,Newsletter,RSS https://paretoquant.substack.com/feed
+67,C,PauloMacro’s Substack,paulomacro.substack.com,Newsletter,RSS https://paulomacro.substack.com/feed
+68,C,Prometheus Research,prometheus-macro.com,Newsletter,RSS https://www.prometheus-macro.com/feed
+69,C,The Quant's Playbook,quant-galore.com,Newsletter,RSS https://www.quant-galore.com/feed
+70,C,Quanta 72,quanta72.substack.com,Newsletter,RSS https://quanta72.substack.com/feed
+71,C,Quantified Strategies,quantifiedstrategies.substack.com,Newsletter,RSS https://quantifiedstrategies.substack.com/feed
+72,C,Quant Journey,quantjourney.substack.com,Newsletter,RSS https://quantjourney.substack.com/feed
+73,C,QuantpTrader,quantpt.substack.com,Newsletter,RSS https://quantpt.substack.com/feed
+74,C,HangukQuant Research,research.hangukquant.com,Newsletter,RSS https://www.research.hangukquant.com/feed
+75,C,Santiago Capital,research.santiagocapital.com,Newsletter,RSS https://research.santiagocapital.com/feed
+76,C,The Rogue Quant,roguequant.substack.com,Newsletter,RSS https://roguequant.substack.com/feed
+77,C,Stoic’s Substack,stoicresearch.substack.com,Newsletter,RSS https://stoicresearch.substack.com/feed
+78,C,Systematically Biased,systematicallybiased.substack.com,Newsletter,RSS https://systematicallybiased.substack.com/feed
+79,C,Systematic Long Short,systematiclongshort.com,Newsletter,RSS https://www.systematiclongshort.com/feed
+80,C,Systematic Standard,systematicstandard.substack.com,Newsletter,RSS https://systematicstandard.substack.com/feed
+81,C,The Quantified Edge,thequantifiededge.substack.com,Newsletter,RSS https://thequantifiededge.substack.com/feed
+82,C,Systematic Trading with TradeQuantiX,tradequantixnewsletter.com,Newsletter,RSS https://www.tradequantixnewsletter.com/feed
+83,C,Trading Research Hub,tradingresearchub.com,Newsletter,RSS https://www.tradingresearchub.com/feed
+84,C,Methods to the Madness,twoquants.substack.com,Newsletter,RSS https://twoquants.substack.com/feed
+85,C,VertoxQuant,vertoxquant.com,Newsletter,RSS https://www.vertoxquant.com/feed
+86,C,Smashing Volatility,volatilitywiz.substack.com,Newsletter,RSS https://volatilitywiz.substack.com/feed
+87,C,Vol Vibes,volvibes.substack.com,Newsletter,RSS https://volvibes.substack.com/feed
+88,C,Rob Carver - This Blog is Systematic,qoppac.blogspot.com,Practitioner blog / newsletter,This Blog is Systematic
+89,C,Disciplined Systematic Global Macro Views,mrzepczynski.blogspot.com,Practitioner blog / newsletter,Disciplined Systematic Global Macro Views
+90,C,Ramblings of a Systematic Trader,macroanalyst.blogspot.com,Practitioner blog / newsletter,Ramblings of a Systematic Trader
+91,C,Macro Ops,macro-ops.com,Practitioner blog / newsletter,Macro Ops: Unparalleled Investing Research
+92,C,Quant Macro,quantmacro.substack.com,Practitioner blog / newsletter,Quant Macro | Substack
+93,C,QuantyMacro,quantymacro.com,Practitioner blog / newsletter,quantymacro
+94,C,QuantInsti Blog,blog.quantinsti.com,Practitioner blog / newsletter,Quantitative Finance &amp; Algo Trading Blog by QuantInsti
+95,C,Top Traders Unplugged,toptradersunplugged.com,Practitioner blog / newsletter,Top Traders Unplugged
+96,C,TurtleTrader,turtletrader.com,Practitioner blog / newsletter,Learn TurtleTrader® trend following trading with Michael Cov
+97,C,Picture Perfect Portfolios,pictureperfectportfolios.com,Practitioner blog / newsletter,Quantitative Asset Allocation &amp; ETFs | Picture Perfect P
+98,C,Quant Enthusiasts,youngandcalculated.substack.com,Practitioner blog / newsletter,Quant Enthusiasts | Substack
+99,D,Alpha Architect,alphaarchitect.com,Quant research blog,RSS (PRACTITIONER_FEEDS)
+100,D,Finominal (ex-FactorResearch),finominal.com,Factor research,
+101,D,Robeco,robeco.com,Quant / factor,
+102,D,Quantpedia,quantpedia.com,Strategy library,RSS
+103,D,OSAM,osam.com,Factor research,may have stopped publishing post-Franklin
+104,D,AQR,aqr.com,Firm research,sitemap (551 articles) + Playwright
+105,D,Research Affiliates,rafi.com,Firm research,sitemap (9) + Playwright
+106,D,Acadian,acadian-asset.com,Firm research,sitemap (221)
+107,D,Verdad,verdadcap.com,Firm research,sitemap (446) + RSS; RSS quiet since 2026-05-04
+108,D,GMO,gmo.com,Firm research,
+109,E,Bank of England - Bank Underground,bankunderground.co.uk,Official sector,closest official-sector analogue to Macrosynergy
+110,E,NY Fed Liberty Street Economics,libertystreeteconomics.newyorkfed.org,Official sector,RSS; highest-volume macro source
+111,E,BIS Working Papers,bis.org,Official sector,RSS 1.0/RDF (doclist/wppubls.rss)
+112,E,FEDS Notes,federalreserve.gov,Official sector,
+113,E,ECB Research Bulletin,ecb.europa.eu,Official sector,
+114,E,IMF Working Papers,imf.org,Official sector,
+115,E,VoxEU / CEPR,cepr.org,Academic-practitioner,"high volume, economics-wide, needs filtering; section /voxeu not scopable: discover() uses the bare host"
+116,F,Quantocracy,quantocracy.com,Aggregator,RSS
+117,F,QuantSeeker,quantseeker.substack.com,Aggregator,core_sources.py quantseeker
+118,F,Papers With Backtest,paperswithbacktest.com,Strategy database,"core_sources.py pwb (3,587)"
+119,F,SignalDoc (Chen-Zimmermann),openassetpricing.com,Signal database,core_sources.py signaldoc (266)
+120,F,IASG - managed futures database,iasg.com,"Directory (discovery only, not ingested)","Managed Futures, Commodity Trading Advisors | IASG"
+121,F,HFR indices,hfr.com,"Directory (discovery only, not ingested)","Hedge Fund Indices, Databases and Performance Reports | HFR®"
+122,F,Alpha Maven,alpha-maven.com,"Directory (discovery only, not ingested)",Investment Leaderboard — Top Performing Funds Ranked Monthly
+123,F,Savvy Investor,savvyinvestor.net,"Directory (discovery only, not ingested)",
+124,F,With Intelligence,withintelligence.com,"Directory (discovery only, not ingested)",Alternative Investment Intelligence - With Intelligence
+125,F,aiSource managed futures,managedfuturesinvesting.com,"Directory (discovery only, not ingested)",aiSource | Managed Futures &amp; CTA Investing Advice

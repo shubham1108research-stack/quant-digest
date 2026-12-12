@@ -2,10 +2,15 @@
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 
-DB_PATH = "state.db"
+# QD_DB_PATH lets the whole chain -- embed, graph, bm25, map -- run against a
+# COPY of the archive. Without it DB_PATH was hardcoded, so the only way to
+# rehearse a 10,992-row ingest and its deploy artefacts was to move the real
+# state.db aside and hope. Unset, the behaviour is exactly as before.
+DB_PATH = os.environ.get("QD_DB_PATH", "state.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (

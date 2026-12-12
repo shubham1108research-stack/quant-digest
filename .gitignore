@@ -122,6 +122,16 @@ docs/html/
 # why that commit needs a history scrub, not just a future guard.
 docs/practitioner/
 
+# ZIPPED COPIES OF THE SAME TWO ARCHIVES. docs/html/ and docs/practitioner/
+# each carry a rule above; their zips did NOT, and an ignore rule on a
+# directory says nothing about a zip of it. ~750 MB of third-party article
+# HTML sat untracked-but-visible for months, which is one `git add -A` from
+# exactly the publication that put 2,099 of these files into b665f1d.
+# Both names AND the glob, so a third archive zipped later is covered too.
+docs/html.zip
+docs/practitioner.zip
+*.zip
+
 # Scratch directories for comparing CI artifacts across runs, same class as
 # _prev/ and _v[0-9]*/ above but not matching that pattern.
 _topics/

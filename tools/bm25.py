@@ -145,6 +145,38 @@ def build(args):
         raise SystemExit(
             "[bm25] docs/ft is empty. It lives in R2 -- run "
             "`python tools/dbsync.py ftpull` first, the way prepare_deploy does.")
+
+    # INDEX ONLY WHAT THE SITE ACTUALLY SHIPS.
+    #
+    # tools/core_passages.py writes ~9,500 papers' body text into docs/ft for
+    # local full-depth Ask, and dbsync._ft_tar excludes them from the upload
+    # because they are paywalled. docs/ft therefore means two different things
+    # depending on where you are standing: 2,381 papers in CI, where ftpull
+    # restores only the published tarball, and 11,892 on a developer machine.
+    #
+    # Indexing the local set would (a) take bm25.bin from 13 MB to 46.1 MiB,
+    # past Cloudflare's 25 MiB limit, and (b) ship an index whose matches
+    # point at passages the browser is never served -- a hit the reader cannot
+    # open. Both are silent.
+    #
+    # Pruning df to fit was measured and rejected: see DF_MAX_FRAC above, and
+    # the curve -- df_min=2 drops 240,000 terms to save 3.8 MiB, and fitting
+    # under the limit needs df_max_frac<=0.15, which removed every usable term
+    # from two real questions. The corpus was the problem, not the vocabulary.
+    local = set()
+    lo = FT / ".localonly"
+    if lo.exists():
+        local = {ln.strip() for ln
+                 in lo.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    if local and not getattr(args, "include_local", False):
+        before = len(files)
+        files = [f for f in files if os.path.basename(f) not in local]
+        log(f"[bm25] excluded {before-len(files):,} local-only paper(s) named "
+            f"in {lo} -- they are not deployed, so indexing them would ship "
+            f"matches the browser cannot fetch (--include-local overrides)")
+    elif local:
+        log(f"[bm25] --include-local: indexing {len(local):,} local-only "
+            f"paper(s). The result MUST NOT be deployed.")
     log(f"[bm25] {len(files):,} full-text files")
 
     uids, doclen = [], []
@@ -317,6 +349,9 @@ def main():
     b.add_argument("--df-max-frac", type=float, default=DF_MAX_FRAC,
                    help="drop terms appearing in more than this fraction of docs")
     b.add_argument("--out", default=str(DOCS), help="directory to write into")
+    b.add_argument("--include-local", action="store_true",
+                   help="also index papers listed in docs/ft/.localonly. They "
+                        "are not deployed, so the result must not be either.")
     q = sub.add_parser("query")
     q.add_argument("text")
     q.add_argument("--limit", type=int, default=15)

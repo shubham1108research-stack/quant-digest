@@ -15,3 +15,22 @@ numpy==2.5.2         # kNN graph, PCA/k-means map (tools/graph.py, map.py, embed
 # LLM triage and embeddings both use plain REST via requests -- no SDK, so no
 # extra dependency and no SDK-version surprises in an unattended run.
 esprima==4.0.1
+
+# --- paper ingestion -------------------------------------------------------
+# These were imported by scripts/ and tools/ for months without ever being
+# listed here, so a fresh environment ran the whole pipeline until the first
+# parquet write and then died on ModuleNotFoundError. It happened three times
+# in one session; each time the symptom was an unrelated-looking crash
+# mid-ingest rather than anything pointing at a missing dependency.
+pyarrow==26.0.1      # every *_passages parquet -- tools/safe_parquet.py
+pypdf==7.2.0         # read page 1 to PROVE a downloaded pdf is the right paper
+pymupdf==2.2         # text_stage fallback when GROBID refuses a file
+pdfplumber==0.11.11  # imported by text_stage at module scope
+# nodriver drives real Chrome for hosts that gate plain requests -- SSRN's
+# Cloudflare, DDG's results DOM, Anna's Archive behind DDoS-Guard.
+nodriver==0.50.8
+# wrapt 1.x breaks nodriver on python 3.12: `from inspect import formatargspec`
+# was removed, so nodriver fails to import with a traceback that names neither.
+# Installing paper-scraper packages (PyPaperBot, scihub wrappers) pulls the old
+# wrapt back in and silently re-breaks the browser -- keep this pin above them.
+wrapt==2.5.2
