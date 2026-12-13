@@ -4,7 +4,7 @@ name: Local Scoring (export / ingest)
 #
 # The rubric is applied by hand instead of by a paid provider. The scorer has
 # no R2 credentials and so cannot reach state.db, so the database stays put and
-# the ABSTRACTS travel: this job exports them as an artifact, the scoring
+# the ABSTRACTS travel: this job exports them to the private R2 bucket, the scoring
 # happens against that file, the verdicts are committed under scores/, and this
 # job writes them back through llm._apply_score -- the identical function the
 # API path uses, so posteriors and rank_score are computed by the same code
@@ -89,13 +89,31 @@ jobs:
             --sample-scored "${{ github.event.inputs.limit }}" \
             --out export/calibration.json
 
-      - name: Upload the export
+      # The export holds ABSTRACTS taken from state.db. It used to be attached
+      # to the run as an artifact, which on this public repository anyone
+      # signed in could download for 14 days. It now goes to the private R2
+      # bucket under exports/<run id>/ and nowhere else; fetch it with the R2
+      # keys. (The daily Claude routine does not use this: see
+      # tools/CLAUDE_ROUTINE.md, whose queue carries no abstracts.)
+      - name: Store the export in R2 (private)
         if: ${{ startsWith(github.event.inputs.action, 'export') }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: score-export
-          path: export/
-          retention-days: 14
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, pathlib, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          for p in sorted(pathlib.Path("export").glob("*")):
+              key = f"exports/${{ github.run_id }}/{p.name}"
+              cli.upload_file(str(p), b, key)
+              print(f"{key}\t{cli.head_object(Bucket=b, Key=key)['ContentLength']} bytes")
+          PY
 
       # Reads scores/*.json from the checkout rather than a workflow input:
       # dispatch inputs cap at 64KB and a batch of a few hundred verdicts
