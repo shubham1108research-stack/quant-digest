@@ -1357,3 +1357,35 @@ try:
                 JOURNAL_IMPACT[_name] = float(_v["impact"])
 except Exception:                                      # noqa: BLE001
     pass                                               # hand table stands
+
+
+# ---- OFF-SCOPE PRE-FILTER (scoring.off_scope, applied by tools/prune.py) ----
+# A cheap, LLM-free check on papers that arrive UNSCORED from feeds that select
+# on nothing -- SSRN's Crossref/OpenAlex intake, EconStor, the OpenAlex topic
+# sweeps, Zenodo. Most of what they send is medicine, engineering, education or
+# local management studies, and it used to fill the Claude scoring queue.
+# A match is RETIRED (reversible: `python tools/prune.py --restore off_scope_<reason>`),
+# never deleted, and never applied to curated feeds (NBER, journals, arXiv, NEP)
+# or to anything already scored.
+#
+# Measured 2026-12-13 against 3,424 API-scored papers from these feeds:
+# drops 0 of 1,264 core_fit, 83 of 1,493 adjacent (mostly non-finance on
+# inspection: heart-disease classifiers, camera forensics), 279 of 667
+# off_topic. On that day's queue it removed 113 of 251 on titles alone.
+OFF_SCOPE_SOURCES = ("SSRN", "EconStor", "topic-sweep", "topic:", "semantic-scholar", "openalex")
+OFF_SCOPE_DOI_PREFIXES = ("10.5281/",)          # Zenodo
+# Finance, economics AND quant-methods vocabulary. A paper needs one hit in the
+# title or two in the abstract to stay. The methods terms matter: the first
+# draft without them dropped GARCH, cointegration and BSDE papers rated core_fit.
+OFF_SCOPE_FINANCE = r"financ|invest|asset|portfolio|stock|equit|bond|yield|interest rate|monetary|central bank|inflation|currenc|exchange rate|\bfx\b|commodit|futures|option|derivativ|volatil|hedg|risk premi|returns?\b|price|pricing|market|trading|trader|arbitrage|liquidity|credit|default|bank|fund|hedge fund|capital|valuation|dividend|earnings|momentum|carry|factor|anomal|macro|gdp|business cycle|recession|sovereign|treasur|debt|leverage|insur|econom|fiscal|tariff|trade war|cryptocurr|bitcoin|crypto|forecast|autoregress|garch|cointegrat|\bsdes?\b|bsde|stochastic|time.series|quantile|heavy.tail|tail risk|sharpe|value.at.risk|utility|regime|threshold|structural (?:break|change)|insider|\bsec\b|dynamic programming|mean.field|monte carlo|econometr|estimator|volatil|copula|bayesian|portf|carteira|ações|acciones|mercado|borsa|piyasa|fiyat|yatırım|kıymet|índice|ledger|backtest"
+# Other fields. Two hits, with no finance in the title and little in the abstract.
+OFF_SCOPE_OTHER_FIELD = r"patient|clinical|disease|cancer|tumou?r|nurs|hospital|medic|health care|healthcare|surgery|therap|diagnos|athlet|sport|exercise|physical activit|tourism|touris|student|teacher|school|pedagog|learner|curricul|agricultur|crop|soil|wastewater|biodivers|ecolog|software-defined|ddos|network intrusion|wireless|antenna|robot|concrete|mechanical|thermodynam|chemical|protein|gene\b|genom|cell\b|neur|psychiatr|depress|anxiety|mindfulness|covid|vaccin"
+# Finance-shaped but not quant: literacy, attitudes, education, governance.
+# Dropped only when the title also has no quant term (OFF_SCOPE_QUANT).
+OFF_SCOPE_SOFT = r"literacy|awareness|perception|attitude|intention|generation z|gen z|undergraduate|students?\b|bibliometric|systematic literature review|financial education|financial planning|financial inclusion|green banking|corporate governance|capital structure|firm profitability|csr\b|questionnaire|survey of (?:investors|respondents)|case study of"
+OFF_SCOPE_QUANT = r"return|volatil|portfolio|factor|pricing|price|option|futures|momentum|carry|arbitrage|liquidity|yield|spread|risk premi|alpha|sharpe|backtest|forecast|predict|garch|regress|stochastic|monte carlo|machine learning|neural|trading|hedg|market microstructure|order book|var\b|tail"
+OFF_SCOPE_COMMENT = r"^(a )?(comment|reply|response|rejoinder|erratum|corrigendum|correction)( on| to)?\b"             # "A comment on ...", errata
+OFF_SCOPE_RELEASE = r"^[\w.-]+/[\w.-]+: ?v?\d"             # Zenodo software releases "owner/repo: v1.0"
+# Function words of the languages the sweeps return; a title of these with no
+# English function words AND no finance term is dropped.
+OFF_SCOPE_FOREIGN_WORDS = frozenset("de la los las del el y en para com uma não dos das ao und der die das mit für von zur auf dan yang dengan dalam pada untuk sebagai terhadap atau va ning bilan uchun estrutura practicas teoría análisis sobre".split())

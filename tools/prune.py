@@ -87,6 +87,15 @@ def reason_for(title, d, horizon):
     if (indiscriminate and d.get("relevance_category") == "adjacent"
             and not (d.get("desk_fit") or 0)):
         return "adjacent_no_desk_fit"
+    # OFF-SCOPE, decided BEFORE scoring and only for unscored papers from the
+    # same indiscriminate feeds (scoring.off_scope; patterns and the measured
+    # trade-off in config.OFF_SCOPE_*). Keeps medicine, engineering and the like
+    # out of the Claude scoring queue. One reason string per rule, so
+    # `--restore off_scope_no_finance_terms` undoes exactly one of them.
+    if d.get("rank_score") is None:
+        why = scoring.off_scope(title, d.get("abstract"), src, d.get("doi"))
+        if why:
+            return "off_scope_" + why
     if not ((d.get("abstract") or "").strip() or (d.get("summary") or "").strip()):
         return "no_text"
     return ""
