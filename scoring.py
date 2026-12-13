@@ -141,6 +141,39 @@ def is_junk(title: str) -> bool:
     return bool(_JUNK_TITLE.match((title or "").strip()))
 
 
+def off_scope(title: str, abstract: str, source: str, doi: str) -> str:
+    """Why an UNSCORED paper from an indiscriminate feed is out of scope, or ''.
+
+    Patterns and the measured trade-off live in config (OFF_SCOPE_*). Pure
+    function, no I/O, so tools/prune.py and any future collector can share it.
+    """
+    src = str(source or "")
+    if not (src.startswith(config.OFF_SCOPE_SOURCES)
+            or str(doi or "").startswith(config.OFF_SCOPE_DOI_PREFIXES)):
+        return ""
+    t = (title or "").lower()
+    a = (abstract or "").lower()
+    if re.search(config.OFF_SCOPE_COMMENT, t):
+        return "comment_note"
+    if re.search(config.OFF_SCOPE_RELEASE, t):
+        return "software_release"
+    fin_t = len(set(re.findall(config.OFF_SCOPE_FINANCE, t)))
+    fin_a = len(set(re.findall(config.OFF_SCOPE_FINANCE, a)))
+    words = re.findall(r"[a-z\u00e0-\u00ff']+", t)
+    if (words and fin_t == 0 and fin_a < 2
+            and sum(w in config.OFF_SCOPE_FOREIGN_WORDS for w in words) >= 2
+            and not any(w in ("the", "of", "and", "in", "for") for w in words)):
+        return "non_english"
+    if fin_t == 0 and fin_a < 2:
+        return "no_finance_terms"
+    neg = len(set(re.findall(config.OFF_SCOPE_OTHER_FIELD, t + " " + a[:1500])))
+    if neg >= 2 and fin_t == 0 and fin_a < 4:
+        return "other_field"
+    if re.search(config.OFF_SCOPE_SOFT, t) and not re.search(config.OFF_SCOPE_QUANT, t):
+        return "soft_finance"
+    return ""
+
+
 def _label(it: dict) -> str:
     return (it.get("journal_label")
             or str(it.get("source", "")).replace("journal:", ""))
