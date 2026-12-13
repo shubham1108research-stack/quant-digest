@@ -85,6 +85,8 @@ pdfs/manual/
 # deploy time like vec.bin and edges.bin.
 docs/bm25.bin
 docs/bm25.json
+docs/bm25m.bin
+docs/bm25m.json
 
 # Harvested candidate sets (tools/core_sources.py, author_sites.py,
 # s2_harvest.py, export_urls.py). Two reasons, both sufficient:

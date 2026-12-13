@@ -112,7 +112,12 @@ jobs:
       - name: Install Playwright Chromium (for AQR/Man/RA house research)
         run: python -m playwright install --with-deps chromium
 
+      # A failure here (most often the email send) no longer stops the
+      # portal from being rebuilt and deployed: the papers collected are
+      # already in state.db. The run still ends red -- see the last step.
       - name: Run digest
+        id: digest
+        continue-on-error: true
         env:
           # main.py enforces the ~3-day cadence: it skips unless >=
           # DIGEST_MIN_INTERVAL_HOURS since the last run, OR FORCE_RUN=true
@@ -209,3 +214,10 @@ jobs:
           git add queue/pending.json
           git commit -q -m "Claude scoring queue $(date -u +%F)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" claude-queue
+
+      # Keep a failed digest visible after letting the deploy happen.
+      - name: Fail if the digest step failed
+        if: ${{ steps.digest.outcome == 'failure' }}
+        run: |
+          echo "The digest step failed (often the email send: check GMAIL_APP_PASSWORD). Papers were still stored and the portal deployed."
+          exit 1

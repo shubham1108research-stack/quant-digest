@@ -9,9 +9,9 @@
 // oauth.js for the trust model). This path bypasses Cloudflare Access, so
 // nothing here runs for a caller without a valid token.
 //
-// COST: search_papers embeds the query once with the same model the index was
-// built with (text-embedding-3-small at 256 dims, OPENAI_API_KEY), a few
-// millionths of a dollar per search. The other tools make no paid calls.
+// COST: none. No tool makes a paid call: search is lexical (the caller,
+// Claude, supplies the semantics by searching several phrasings), and
+// related_papers uses the vectors already stored in vec.bin.
 import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
 import { abstractOf, loadArchive, passages, record, related, search, summaries } from "./_lib/archive.js";
 
@@ -19,10 +19,14 @@ const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS = "Quant Digest is a curated archive of ~23,000 quantitative-finance "
   + "and macro papers, each scored for relevance to a systematic macro desk. Use search_papers "
-  + "to find candidates (hybrid semantic + full-text), get_paper for the abstract and scores, "
+  + "to find candidates, get_paper for the abstract and scores, "
   + "get_passages to quote the parsed full text where has_fulltext is true, and related_papers "
   + "to widen from a paper you trust. Cite papers by title and url. Claims about a method's "
-  + "settings or data should come from passages, not from summaries or abstracts.";
+  + "settings or data should come from passages, not from summaries or abstracts. "
+  + "search_papers is KEYWORD search (title, abstract, summary and full text), not semantic: "
+  + "for any real question run it several times with different phrasings, synonyms and the "
+  + "field's own vocabulary (e.g. 'time-series momentum', 'trend following', 'CTA'), then use "
+  + "related_papers on the best hits to reach papers that share no words with the query.";
 
 const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
@@ -30,11 +34,12 @@ const TOOLS = [
   {
     name: "search_papers",
     title: "Search the archive",
-    description: "Hybrid search (semantic over title+abstract, BM25 over parsed full text, "
-      + "fused by reciprocal rank). Returns compact records: uid, title, authors, year, venue, "
-      + "url, score, summary, has_fulltext.",
+    description: "Keyword search (BM25 over every paper's title, abstract and summary, and over "
+      + "parsed full text, fused by reciprocal rank). Not semantic: search several phrasings "
+      + "and synonyms. Returns compact records: uid, title, authors, year, venue, url, score, "
+      + "summary, has_fulltext.",
     inputSchema: { type: "object", properties: {
-      query: { type: "string", description: "What you are looking for, in plain words." },
+      query: { type: "string", description: "Keywords for what you are looking for. Use the terms a paper would use." },
       limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
       from_year: { type: "integer", description: "Earliest publication year." },
       to_year: { type: "integer", description: "Latest publication year." },

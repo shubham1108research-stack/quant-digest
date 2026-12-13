@@ -145,6 +145,12 @@ def main():
     # refuses loudly rather than writing an empty index if it has not.
     run(["tools/bm25.py", "build"], required=True)
 
+    # The lexical index over EVERY paper's title + abstract + summary. Search
+    # runs on it when there is no embedding: always in the /mcp connector, and
+    # in the portal's Ask whenever the embed call fails (no OpenAI credit).
+    # Required for the same reason bm25.bin is: without it that search is empty.
+    run(["tools/bm25.py", "build-meta"], required=True)
+
     # The /mcp connector's compact copy of the archive (functions/mcp.js).
     # NOT required: the portal does not read it, and a connector failure must
     # not block a portal deploy. The connector reports its absence by name.
@@ -156,7 +162,7 @@ def main():
     docs = ROOT / "docs"
     print("\n[prepare] docs/ artefacts:", flush=True)
     for name in ("vec.bin", "vec.json", "edges.bin", "bm25.bin", "bm25.json",
-                 "map.json", "artifacts.json", "mcp/meta.json"):
+                 "map.json", "artifacts.json", "mcp/meta.json", "bm25m.bin"):
         f = docs / name
         print(f"    {name:<12} {'%.1f MB' % (f.stat().st_size/1e6) if f.exists() else 'MISSING'}",
               flush=True)

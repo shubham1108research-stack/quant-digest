@@ -14,7 +14,11 @@
 // Everything is loaded once per isolate. A deploy replaces the isolate, so the
 // cache can never outlive the files it was read from.
 
-import { embed } from "../api/ask.js";
+// No embedding call anywhere in this file. Search is lexical (bm25m over
+// every paper's title + abstract + summary, bm25 over parsed full text) and
+// the CALLER -- Claude, through the connector -- supplies the semantics by
+// searching several phrasings. The stored vectors are still used, for free,
+// by related_papers.
 
 const RRF_K = 5;
 const BM25_K1 = 1.2;
@@ -60,17 +64,19 @@ export function loadArchive(env, origin) {
     const n = Math.min(meta.rows.length, vmeta.uids.length, dim ? Math.floor(vec.length / dim) : 0);
     const rowOf = new Map();
     for (let i = 0; i < n; i++) rowOf.set(meta.rows[i][F.uid], i);
-    let bm = null;
-    try {
-      const [bbuf, bmeta] = await Promise.all([
-        asset(env, origin, "/bm25.bin", "bin"), asset(env, origin, "/bm25.json", "json")]);
-      bm = parseBm25(bbuf, bmeta);
-    } catch (e) { bm = null; }          // degrade to cosine alone, as the portal does
+    const loadBm = async (stem) => {
+      try {
+        const [bbuf, bmeta] = await Promise.all([
+          asset(env, origin, `/${stem}.bin`, "bin"), asset(env, origin, `/${stem}.json`, "json")]);
+        return parseBm25(bbuf, bmeta);
+      } catch (e) { return null; }
+    };
+    const [bm, bmm] = await Promise.all([loadBm("bm25"), loadBm("bm25m")]);
     let ft = new Set();
     try { ft = new Set((await asset(env, origin, "/ft/index.json", "json")).uids || []); }
     catch (e) { /* no full text deployed */ }
     _data = { n, dim, vec, model: vmeta.model, shard: vmeta.shard || 64, build: vmeta.build || "",
-      rows: meta.rows, F, rowOf, bm, ft, sumShard: meta.sum_shard || 512, origin };
+      rows: meta.rows, F, rowOf, bm, bmm, ft, sumShard: meta.sum_shard || 512, origin };
     return _data;
   })();
   _loading.catch(() => { _loading = null; });
@@ -205,67 +211,58 @@ function cosineTop(D, qv, filter, k, skipRow) {
 
 export async function search(env, D, query, filter, limit) {
   const terms = qTerms(query);
-  let cos = [], note = "";
-  try {
-    const qv = await embed(query, D.model, D.dim, env);
-    if (qv.length !== D.dim) throw new Error(`query embedded to ${qv.length} dims, index is ${D.dim}`);
-    cos = cosineTop(D, qv, filter, RECALL, -1);
-  } catch (e) {
-    note = `semantic channel unavailable (${String(e.message || e).slice(0, 160)}); `
-      + "ranked by full-text and title keywords only";
-  }
-  const bm = bmSearch(D.bm, terms);
-  // candidate pool: both channels, filtered
-  const cand = new Map();
-  cos.forEach(([s, i], pos) => cand.set(i, { i, cr: pos, sim: s }));
-  bm.forEach((s, uid) => {
-    const i = D.rowOf.get(uid);
-    if (i == null || !passes(D, i, filter)) return;
-    const c = cand.get(i) || { i };
-    c.bm = s; cand.set(i, c);
-  });
-  if (!cos.length && terms.length) {
-    // keyword fallback over titles, so the tool still answers without the embedder
-    for (let i = 0; i < D.n && cand.size < 2000; i++) {
-      if (!passes(D, i, filter)) continue;
-      const t = String(D.rows[i][D.F.title]).toLowerCase();
-      if (terms.some((w) => t.indexOf(w) >= 0) && !cand.has(i)) cand.set(i, { i });
-    }
-  }
-  const list = [...cand.values()];
-  list.forEach((c) => {
-    const t = " " + String(D.rows[c.i][D.F.title]).toLowerCase() + " ";
-    c.kw = terms.length ? terms.filter((w) => t.indexOf(w) >= 0).length / terms.length : 0;
-  });
-  const rank = (key) => {
-    const idx = list.filter((c) => c[key] != null && c[key] > 0)
-      .sort((a, b) => b[key] - a[key]);
-    const m = new Map(); idx.forEach((c, pos) => m.set(c.i, pos)); return m;
+  if (!terms.length) return { results: [], note: "the query has no searchable words" };
+  let note = "";
+  if (!D.bmm) note = "title/abstract index (bm25m) is not deployed; full text and titles only";
+  // three lexical lists over the filtered archive, fused by reciprocal rank
+  const lists = [];
+  const fromBm = (BM, cap) => {
+    const m = new Map();
+    let pos = 0;
+    bmSearch(BM, terms).forEach((s, uid) => {
+      const i = D.rowOf.get(uid);
+      if (i == null || !passes(D, i, filter) || pos >= cap) return;
+      m.set(i, { pos: pos++, s });
+    });
+    return m;
   };
-  const rs = new Map(); cos.forEach(([, i], pos) => rs.set(i, pos));
-  const rb = rank("bm"), rk = rank("kw");
-  list.forEach((c) => {
-    c.rrf = 0;
-    if (rs.has(c.i)) c.rrf += 1 / (RRF_K + rs.get(c.i));
-    if (rb.has(c.i)) c.rrf += 1 / (RRF_K + rb.get(c.i));
-    if (rk.has(c.i)) c.rrf += 0.5 / (RRF_K + rk.get(c.i));
-  });
-  list.sort((a, b) => b.rrf - a.rrf);
+  const meta = D.bmm ? fromBm(D.bmm, RECALL) : new Map();
+  const full = fromBm(D.bm, RECALL);
+  const title = new Map();
+  {
+    const hits = [];
+    for (let i = 0; i < D.n; i++) {
+      if (!passes(D, i, filter)) continue;
+      const t = " " + String(D.rows[i][D.F.title]).toLowerCase() + " ";
+      const k = terms.filter((w) => t.indexOf(w) >= 0).length;
+      if (k) hits.push([k, i]);
+    }
+    hits.sort((x, y) => y[0] - x[0]);
+    hits.slice(0, RECALL).forEach(([k, i], pos) => title.set(i, { pos, s: k / terms.length }));
+  }
+  lists.push([meta, 1.0], [full, 1.0], [title, 0.5]);
+  const score = new Map();
+  for (const [m, w] of lists) {
+    m.forEach((v, i) => score.set(i, (score.get(i) || 0) + w / (RRF_K + v.pos)));
+  }
+  const order = [...score.entries()].sort((x, y) => y[1] - x[1]);
   // the archive can hold one paper twice (an arXiv id and a title hash)
   const seen = new Set(), picks = [];
-  for (const c of list) {
-    const t = String(D.rows[c.i][D.F.title]).toLowerCase();
+  for (const [i] of order) {
+    const t = String(D.rows[i][D.F.title]).toLowerCase();
     if (seen.has(t)) continue;
-    seen.add(t); picks.push(c);
+    seen.add(t); picks.push(i);
     if (picks.length >= limit) break;
   }
-  const sums = await summaries(env, D, picks.map((c) => c.i));
+  const sums = await summaries(env, D, picks);
+  const r2 = (x) => Math.round(x * 100) / 100;
   return {
-    results: picks.map((c) => record(D, c.i, {
-      summary: sums[c.i],
+    results: picks.map((i) => record(D, i, {
+      summary: sums[i],
       match: {
-        semantic: c.sim != null ? Math.round((c.sim / 127) * 1000) / 1000 : null,
-        fulltext: c.bm != null ? Math.round(c.bm * 100) / 100 : null,
+        abstract: meta.has(i) ? r2(meta.get(i).s) : null,
+        fulltext: full.has(i) ? r2(full.get(i).s) : null,
+        title: title.has(i) ? r2(title.get(i).s) : null,
       },
     })),
     note,
