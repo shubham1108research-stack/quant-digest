@@ -29,7 +29,9 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read            # no git writes: state.db lives in R2
+  # write ONLY so the last step can push the Claude scoring queue to the
+  # claude-queue branch. state.db still lives in R2, never in git.
+  contents: write
 
 jobs:
   digest:
@@ -68,6 +70,7 @@ jobs:
       # makes submit/collect work at all: a 24h batch cannot be waited on
       # inside one run, but the digest comes round every morning.
       - name: Collect a pending artifact batch
+        if: ${{ vars.DIGEST_LLM_SCORING == 'on' }}
         continue-on-error: true
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -118,12 +121,14 @@ jobs:
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
-          # optional -- ranking is dormant if none are set. Triage uses the
-          # first that responds (free-first); consensus on the shortlist uses
-          # all together. OpenAI is paid (backstops triage; votes on shortlist).
-          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          # LLM SCORING IS OFF BY DEFAULT. Papers are scored by a scheduled
+          # Claude routine instead (tools/claude_queue.py, tools/CLAUDE_ROUTINE.md),
+          # on the owner's plan. Without these keys llm.py's ranking is dormant
+          # and main.py only collects. Set the repo VARIABLE DIGEST_LLM_SCORING
+          # to "on" to restore API scoring (OpenAI is paid).
+          MISTRAL_API_KEY: ${{ vars.DIGEST_LLM_SCORING == 'on' && secrets.MISTRAL_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ vars.DIGEST_LLM_SCORING == 'on' && secrets.OPENAI_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ vars.DIGEST_LLM_SCORING == 'on' && secrets.OPENROUTER_API_KEY || '' }}
           # subscription mailbox (sources.inbox): publishers who block
           # crawlers but will mail you the same content -- SSRN eJournals
           # above all, which have no usable RSS at all. Absent, the collector
@@ -187,3 +192,20 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: python tools/dbsync.py push
+
+      # The Claude routine's input: every unscored paper's uid, title, source,
+      # date and link -- NO abstracts, since this repository is public (see
+      # tools/claude_queue.py). Pushed as a single-commit branch so the queue
+      # never accumulates history. Non-fatal: a missed queue costs a day.
+      - name: Publish the Claude scoring queue
+        if: always()
+        continue-on-error: true
+        run: |
+          python tools/claude_queue.py export --out "$RUNNER_TEMP/q/queue/pending.json" --limit 400
+          cd "$RUNNER_TEMP/q"
+          git init -q -b claude-queue
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add queue/pending.json
+          git commit -q -m "Claude scoring queue $(date -u +%F)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" claude-queue

@@ -1,0 +1,99 @@
+# Daily Claude scoring routine
+
+Papers are scored by a scheduled Claude routine on the owner's plan, not by a
+paid API inside GitHub Actions. The loop:
+
+| Step | Where | Needs |
+|---|---|---|
+| Collect papers, publish the queue | `digest.yml` (GitHub, daily ~04:30 UTC) | nothing new |
+| Score the queue | Claude routine (this document), daily ~08:00 UTC | push access to this repo |
+| Validate, import, redeploy | `claude-import.yml` (GitHub, on push) | existing R2 + Cloudflare secrets |
+
+API scoring in the digest is **off** unless the repo variable
+`DIGEST_LLM_SCORING` is `on`.
+
+## Rules the routine must keep
+
+- It reads `queue/pending.json` on branch **`claude-queue`**, and writes only to
+  branch **`claude-scores`**, only under `claude_scores/`.
+- It never needs or asks for R2, OpenAI, Cloudflare or any other key, and never
+  touches `state.db`, `master` or any other branch.
+- It never commits abstracts or full text (the repo is public). Only its own
+  scores and one-line summaries are committed, as for the first 10,890.
+
+## Setting it up
+
+1. Merge the PR that adds this file, so `tools/claude_queue.py` and
+   `claude-import.yml` exist on `master`.
+2. Wait for one digest run, or dispatch **Research Digest** by hand, so the
+   `claude-queue` branch exists.
+3. Create the routine at claude.ai/code. Point it at this repository, run it
+   daily at 08:00 UTC, and paste the prompt below. Optionally attach the Quant
+   Digest connector (`/mcp`, from the connector PR) so it can read abstracts.
+4. The routine's GitHub access must be allowed to **push** to this repository.
+   If it cannot push, it says so in its run log.
+
+## Routine prompt
+
+```
+You are scoring new papers for the Quant Digest archive in this repository.
+
+1. Set up:
+   git fetch origin claude-queue claude-scores master
+   Read queue/pending.json from origin/claude-queue (git show origin/claude-queue:queue/pending.json).
+   Check out claude-scores: if origin/claude-scores exists, branch from it; otherwise create
+   it from origin/master.
+
+2. Drop every queue item whose uid already appears in any claude_scores/*.json on this branch
+   (grep the uids). Take at most 200 of the rest, in queue order (newest first).
+   If none are left, stop and report "nothing to score".
+
+3. Print the rubric with `python tools/claude_queue.py rubric` and follow it exactly. It is the
+   same prompt the API scorer used, and the 10,890 earlier Claude scores followed it too.
+
+4. For each paper, get its abstract, in this order:
+   a. If the quant-digest connector is available, use get_paper(uid) and read "abstract".
+   b. Else, if the uid starts with "arxiv:", use the arXiv API (export.arxiv.org/api/query?id_list=...).
+   c. Else, if it has a doi, use OpenAlex (api.openalex.org/works/doi:<doi>) and rebuild the
+      abstract from abstract_inverted_index.
+   d. Else, read the url's page description.
+   e. If none of these works, score from the title and source alone, and use the
+      conservative (lower) level wherever the rubric says to.
+   Keep abstracts in memory only. Never write them to a file in the repository.
+
+5. Score in batches of 40. For each batch, write one line per paper in this format, where the
+   fields are separated by "|" and the summary comes last:
+     uid|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+     - rel, gen, con, test and desk are 0-3. desk is desk_fit: fit to a systematic macro / CTA
+       desk.
+     - cat: c (core_fit), a (adjacent) or o (off_topic).
+     - nov: t (theory), m (method), e (empirical) or n (none).
+     - ant: k (matches_known), a (ambiguous) or n (no_antecedent).
+     - sleeves: up to 3 comma-separated keys from config.SLEEVES, or "other" alone.
+     - topic is one code:
+       AP  Asset Pricing & Factor Models     PC  Portfolio Construction & Optimization
+       MEB Market Efficiency & Behavioral    DER Derivatives & Option Pricing
+       VOL Volatility Modeling               FIC Fixed Income & Credit
+       MML Market Microstructure & Liquidity FPI Fund Performance & Institutional
+       ML  Machine Learning in Finance       FE  Financial Econometrics
+       MM  Macro & Monetary                  OTH Other
+     - summary: one sentence of at most 30 words, with no "|" in it.
+   Save the lines to a temp file OUTSIDE the repo, then run:
+     python tools/claude_queue.py expand /tmp/b.txt claude_scores/q-<YYYY-MM-DD>-<NN>.json
+     python tools/claude_queue.py validate claude_scores/q-<YYYY-MM-DD>-<NN>.json
+   Fix and re-run until validate says OK.
+
+6. Commit only the claude_scores/q-*.json files ("Claude scores <date>: N papers") and run
+   git push origin HEAD:claude-scores. Never push to any other branch.
+
+7. Report how many papers you scored, how many were scored without an abstract, and the
+   file names. If the push was refused, say so plainly: it means this routine lacks push
+   access to the repository.
+```
+
+## Checking it
+
+- **Actions → Import Claude Scores**: one run per push. It shows `[import] ... N written`, then
+  dispatches **Semantic Index**, which redeploys the site.
+- A file that fails validation is left out and turns the run red. The other files still import.
+- To score with the API again, set the repo variable `DIGEST_LLM_SCORING=on`.
