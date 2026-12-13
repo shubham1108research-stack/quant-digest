@@ -48,13 +48,13 @@ export function loadArchive(env, origin) {
     const [vmeta, vbuf, meta] = await Promise.all([
       asset(env, origin, "/vec.json", "json"),
       asset(env, origin, "/vec.bin", "bin"),
-      asset(env, origin, "/mcp/meta.json", "json").catch(() => {
-        throw new Error("mcp/meta.json is not deployed: the deploy did not run "
+      asset(env, origin, "/connector/meta.json", "json").catch(() => {
+        throw new Error("connector/meta.json is not deployed: the deploy did not run "
           + "tools/mcp_index.py. Run the Semantic Index workflow.");
       }),
     ]);
     if (meta.build && vmeta.build && meta.build !== vmeta.build) {
-      throw new Error(`mcp/meta.json (build ${meta.build}) does not match vec.json `
+      throw new Error(`connector/meta.json (build ${meta.build}) does not match vec.json `
         + `(build ${vmeta.build}); redeploy so both come from one build`);
     }
     const F = {};
@@ -177,12 +177,36 @@ export function record(D, i, extra) {
 const _sumCache = {};
 export async function summaries(env, D, rows) {
   const need = [...new Set(rows.map((i) => Math.floor(i / D.sumShard)))].filter((s) => !(s in _sumCache));
-  await Promise.all(need.map((s) => asset(env, D.origin, `/mcp/sum/${s}.json`, "json")
+  await Promise.all(need.map((s) => asset(env, D.origin, `/connector/sum/${s}.json`, "json")
     .then((j) => { _sumCache[s] = (j && j.build === D.build && j.rows) || {}; })
     .catch(() => { _sumCache[s] = {}; })));
   const out = {};
   rows.forEach((i) => { out[i] = (_sumCache[Math.floor(i / D.sumShard)] || {})[String(i)] || ""; });
   return out;
+}
+
+// The daily scoring queue: papers not yet scored, so not in meta.json, served
+// with their abstracts so get_paper can answer for them (tools/mcp_index.py).
+// Behind OAuth only: the file sits under /connector/, which Access protects,
+// and the Function reads it internally through env.ASSETS.
+let _queue = null;
+export async function queued(env, D, uid) {
+  if (_queue === null) {
+    try {
+      const j = await asset(env, D.origin, "/connector/queue.json", "json");
+      _queue = (j && j.rows) || {};
+    } catch (e) { _queue = {}; }
+  }
+  const q = _queue[uid];
+  if (!q) return null;
+  return {
+    uid, title: q.title || "", authors: q.authors || "", year: yearOf(q.date),
+    date: q.date || "", venue: q.source || "", url: q.url || "", doi: q.doi || "",
+    score: null, category: "", topic: "", sleeves: [], has_fulltext: false,
+    queued: true, first_seen: q.first_seen || "", summary: "", abstract: q.abstract || "",
+    note: "Not scored yet: this paper is in the daily scoring queue, so it has no score, "
+      + "summary or full text, and search_papers does not return it.",
+  };
 }
 
 export async function abstractOf(env, D, i) {

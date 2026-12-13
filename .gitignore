@@ -142,3 +142,4 @@ ssrn-pdf-downloader-main/
 # The /mcp connector's compact archive copy (tools/mcp_index.py), built at
 # deploy time from archive.json and vec.json like the other indexes above.
 docs/mcp/
+docs/connector/

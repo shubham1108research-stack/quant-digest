@@ -162,7 +162,7 @@ def main():
     docs = ROOT / "docs"
     print("\n[prepare] docs/ artefacts:", flush=True)
     for name in ("vec.bin", "vec.json", "edges.bin", "bm25.bin", "bm25.json",
-                 "map.json", "artifacts.json", "mcp/meta.json", "bm25m.bin"):
+                 "map.json", "artifacts.json", "connector/meta.json", "connector/queue.json", "bm25m.bin"):
         f = docs / name
         print(f"    {name:<12} {'%.1f MB' % (f.stat().st_size/1e6) if f.exists() else 'MISSING'}",
               flush=True)

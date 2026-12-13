@@ -8,8 +8,22 @@ document costs several times its size in objects. So this writes only what the
 connector's tools return, aligned ROW FOR ROW with vec.json so the Function
 never has to build a uid -> metadata join over two files:
 
-    docs/mcp/meta.json    {"build", "n", "fields", "rows": [[...], ...]}
-    docs/mcp/sum/N.json   {"build", "rows": {"<row>": "<summary>"}}  (SUM_SHARD rows each)
+    docs/connector/meta.json    {"build", "n", "fields", "rows": [[...], ...]}
+    docs/connector/sum/N.json   {"build", "rows": {"<row>": "<summary>"}}  (SUM_SHARD rows each)
+    docs/connector/queue.json   {"build", "n", "rows": {"<uid>": {...metadata, "abstract"}}}
+
+WHY docs/connector AND NOT docs/mcp. Cloudflare Access has a bypass for /mcp
+so claude.ai can reach the OAuth-protected endpoint, and that bypass also
+matches every path UNDER /mcp/: files deployed there were readable by anyone.
+The Function reads these files through env.ASSETS, an internal fetch that never
+meets Access, so they belong behind the login like the rest of the site.
+
+queue.json is the daily scoring queue (tools/claude_queue.py pending) with
+ABSTRACTS. They are not in archive.json, because an unscored paper is not
+published yet; get_paper falls back to this file so the Claude routine can read
+a queued paper's abstract through the connector. Abstracts are never committed
+(the repo is public; docs/connector/ is gitignored) and are served only to an
+OAuth-authenticated connector call.
 
 Summaries are sharded because a search returns at most 25 papers, and reading
 25 summaries should not cost loading 22,000.
@@ -25,8 +39,13 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
 DOCS = ROOT / "docs"
+OUT = DOCS / "connector"
 SUM_SHARD = 512
+QUEUE_MAX = 2000          # claude_queue.MAX_RECORDS: no routine reads further
+ABSTRACT_MAX = 6000
 FIELDS = ["uid", "title", "authors", "date", "source", "url", "score",
           "relevance_category", "topic", "sleeves", "unverified"]
 
@@ -39,6 +58,45 @@ def _list(v):
         except ValueError:
             v = [v] if v else []
     return [str(s) for s in v] if isinstance(v, list) else []
+
+
+def _authors(v):
+    if isinstance(v, str):
+        return v[:200]
+    return ", ".join(map(str, v or []))[:200]
+
+
+def write_queue(build, out=None):
+    """docs/connector/queue.json from state.db. Best-effort: with no state.db the
+    connector simply has no queued papers to describe, which it reports."""
+    out = out or OUT
+    rows = {}
+    try:
+        import claude_queue
+        import store
+        con = store.connect()
+        try:
+            pend = claude_queue.pending(con)
+        finally:
+            con.close()
+    except Exception as e:                                  # noqa: BLE001
+        print(f"[mcp_index] queue.json: no queue ({type(e).__name__}: {e})", flush=True)
+        pend = []
+    for fs, uid, title, m in pend[:QUEUE_MAX]:
+        rows[uid] = {
+            "title": title[:400], "authors": _authors(m.get("authors")),
+            "date": str(m.get("date") or "")[:10], "first_seen": fs[:10],
+            "source": (m.get("source") or "")[:60], "url": m.get("url") or "",
+            "doi": m.get("doi") or "",
+            "abstract": (m.get("abstract") or "").strip()[:ABSTRACT_MAX],
+        }
+    (out / "queue.json").write_text(json.dumps(
+        {"build": build, "n": len(rows), "outstanding": len(pend), "rows": rows},
+        separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    with_abs = sum(1 for r in rows.values() if r["abstract"])
+    print(f"[mcp_index] queue.json: {len(rows)} queued papers, {with_abs} with an abstract",
+          flush=True)
+    return len(rows)
 
 
 def main():
@@ -54,7 +112,7 @@ def main():
     by_uid = {x.get("uid"): x for x in json.loads(arch_path.read_text(encoding="utf-8"))
               if x.get("uid")}
 
-    out = DOCS / "mcp"
+    out = OUT
     sumdir = out / "sum"
     sumdir.mkdir(parents=True, exist_ok=True)
     for old in sumdir.glob("*.json"):
@@ -100,6 +158,7 @@ def main():
     print(f"[mcp_index] {len(rows)} rows ({missing} without an archive record), "
           f"meta.json {size:.1f} MB, {len(list(sumdir.glob('*.json')))} summary shards",
           flush=True)
+    write_queue(build, out)
 
 
 if __name__ == "__main__":
