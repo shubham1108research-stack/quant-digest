@@ -4,6 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Quant Research Digest</title>
+<script>
+/* Phones go to the phone site (docs/m/) unless they chose this one: the
+   ?desktop=1 links there set qd_desktop, and opening /m/ clears it. Runs
+   before anything renders, so a phone never paints the desktop layout. */
+(function(){
+  try{
+    var q=location.search.indexOf('desktop=1')>=0;
+    if(q)localStorage.setItem('qd_desktop','1');
+    if(!q&&localStorage.getItem('qd_desktop')!=='1'&&window.matchMedia('(max-width: 700px)').matches){
+      location.replace('/m/');
+    }
+  }catch(e){}
+})();
+</script>
 <style>
 @font-face{font-family:Newsreader;font-style:normal;font-weight:400;font-display:swap;
   src:url(fonts/newsreader-400.woff2) format('woff2');}

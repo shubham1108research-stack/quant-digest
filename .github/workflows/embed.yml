@@ -51,14 +51,19 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: python tools/dbsync.py pull
 
+      # A run from any branch but master is a PREVIEW: it deploys to that
+      # branch's own Pages alias (still behind Access), embeds nothing new
+      # (no key, so the index is built from the cache alone), pushes no
+      # secrets and stores no state.db. Nothing it does can reach production.
       - name: Build the embedding index
         env:
-          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MISTRAL_API_KEY: ${{ github.ref_name == 'master' && secrets.MISTRAL_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ github.ref_name == 'master' && secrets.OPENAI_API_KEY || '' }}
         run: python tools/embed.py ${{ github.event.inputs.rebuild == 'true' && '--rebuild' || '' }}
 
       # the Function reads these from env; they never reach the browser
       - name: Sync API keys to the Pages project
+        if: github.ref_name == 'master'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -108,22 +113,23 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          MISTRAL_API_KEY: ${{ github.ref_name == 'master' && secrets.MISTRAL_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ github.ref_name == 'master' && secrets.OPENAI_API_KEY || '' }}
         run: python tools/prepare_deploy.py
 
       - name: Deploy portal (docs/ + functions/)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BRANCH: ${{ github.ref_name }}
         run: |
-          npx --yes wrangler@3 pages deploy docs --project-name=quant-digest --branch=master --commit-dirty=true
+          npx --yes wrangler@3 pages deploy docs --project-name=quant-digest --branch="$BRANCH" --commit-dirty=true
 
       # always: a run killed at its timeout must still store what it wrote.
       # dbsync refuses to push anything that fails a health check, because an
       # object store keeps no history to roll back to.
       - name: Store state.db
-        if: always()
+        if: always() && github.ref_name == 'master'
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

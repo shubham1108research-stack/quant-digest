@@ -143,3 +143,6 @@ ssrn-pdf-downloader-main/
 # deploy time from archive.json and vec.json like the other indexes above.
 docs/mcp/
 docs/connector/
+
+# The phone site's feed (portal._write_mobile_feed), rebuilt every deploy.
+docs/m/feed.json

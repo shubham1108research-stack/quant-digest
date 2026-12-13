@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Quant Research Digest</title>
+<meta name="theme-color" content="#F6F8F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121614" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Digest">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<!-- use-credentials: the whole site sits behind Cloudflare Access, and a
+     manifest fetched without the Access cookie gets the login redirect -->
+<link rel="manifest" href="/m/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="/m/icon-180.png">
+<link rel="icon" href="/m/icon-192.png">
+<link rel="stylesheet" href="/m/app.css">
+<script>
+  // Opening /m/ on purpose clears a "use the desktop site" choice made earlier.
+  try { localStorage.setItem('qd_desktop', '0'); } catch (e) {}
+  try { var t = localStorage.getItem('qd_m_theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<header class="mast" id="mast">
+  <div class="mast-row">
+    <a class="brand" href="#/recent"><i>The</i> Quant Research Digest</a>
+    <div class="mast-act">
+      <a class="pill-link" href="#/saved" aria-label="Saved papers">★ <span id="savedN">0</span></a>
+      <button class="pill-link" id="themeBtn" type="button">Dark</button>
+    </div>
+  </div>
+  <div class="dbl"></div>
+  <nav class="tabs" id="tabs" aria-label="Sections">
+    <a data-v="recent" href="#/recent">Recent</a>
+    <a data-v="desk" href="#/desk">Desk</a>
+    <a data-v="watched" href="#/watched">Watched</a>
+    <a data-v="search" href="#/search">Search</a>
+    <a data-v="saved" href="#/saved">Saved</a>
+    <button type="button" id="moreBtn">More</button>
+  </nav>
+</header>
+
+<main id="list" aria-live="polite"><div class="note">Loading…</div></main>
+
+<section id="paper" class="paper" hidden></section>
+
+<div id="sheet" class="sheet-back" hidden>
+  <div class="sheet" role="dialog" aria-label="Everything else">
+    <div class="grab"></div>
+    <div class="kick rule">Everything else</div>
+    <a class="srow" href="/?desktop=1"><span>Ask the archive</span><em>full site</em></a>
+    <a class="srow" href="/?desktop=1"><span>NBER · Monthly · Practitioners</span><em>full site</em></a>
+    <a class="srow" href="/?desktop=1"><span>Archive · Map · Classics</span><em id="nTotal">full site</em></a>
+    <a class="srow" href="/?desktop=1"><span>Use the desktop site</span><em>remembered</em></a>
+    <div class="sfoot" id="built"></div>
+  </div>
+</div>
+
+<script src="/m/app.js"></script>
+</body>
+</html>
