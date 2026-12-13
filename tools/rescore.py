@@ -57,6 +57,22 @@ def log(m):
     print(m, flush=True)
 
 
+# A RESCORE file (claude_scores/rescore-*.json) is Claude re-judging papers
+# that already carry a score from an older scorer. It may replace a NON-Claude
+# score -- never a Claude one -- and it decides the paper's fate under the same
+# rule tools/prune.py retires by: a paper retired as off-topic or as adjacent
+# with no desk fit comes back when Claude rates it core_fit, or adjacent with
+# desk_fit above 0, and stays retired otherwise (now with Claude's score). Any
+# other retirement (junk title, no text, future date, off_scope_*) is left as it
+# is. Ordinary queue files (q-*.json) keep the never-overwrite rule.
+RESCORABLE_RETIREMENTS = ("off_topic_indiscriminate_source", "adjacent_no_desk_fit")
+
+
+def _kept(it) -> bool:
+    cat = it.get("relevance_category")
+    return cat == "core_fit" or (cat == "adjacent" and (it.get("desk_fit") or 0) > 0)
+
+
 def import_scores(con, path) -> int:
     """Write scores produced OUTSIDE llm.rank -- by Claude, reading the same
     rubric (llm._SYSTEM) by hand -- through the same parser and the same
@@ -70,12 +86,14 @@ def import_scores(con, path) -> int:
     import can only fill gaps. No embeddings are invalidated -- re-embedding
     is a paid call, and the existing abstract-based vector stays valid.
     """
+    rescore = pathlib.Path(path).name.startswith("rescore-")
     raw = pathlib.Path(path).read_text(encoding="utf-8")
     arr = json.loads(raw)
     uid_of = {int(o["i"]): o["uid"] for o in arr}
     parsed = llm._parse(raw)
     written = skipped = 0
     why = collections.Counter()
+    restored = []
     for i, s in parsed.items():
         uid = uid_of.get(i)
         row = con.execute("SELECT meta FROM items WHERE uid=?", (uid,)).fetchone()
@@ -84,20 +102,40 @@ def import_scores(con, path) -> int:
             continue
         it = json.loads(row[0] or "{}")
         if it.get("rank_score") is not None:
-            why["already scored -- left alone"] += 1
-            continue
+            if not rescore:
+                why["already scored -- left alone"] += 1
+                continue
+            if it.get("scored_by") == "claude":
+                why["already Claude-scored -- left alone"] += 1
+                continue
+            why["replaced a %s score" % (it.get("scored_by") or "non-Claude")] += 1
         s["_scored_by"] = "claude"
         llm._apply_score(it, s)
         patch = {k: it[k] for k in SCORE_FIELDS if k in it}
+        restore = rescore and it.get("retired") in RESCORABLE_RETIREMENTS and _kept(it)
         if it.get("tags"):
             patch["tags"] = it["tags"]
         patch[SCORED_CHARS_KEY] = config.ABSTRACT_CHARS
         if store.update_meta(con, uid, patch):
             written += 1
+            if restore:
+                # update_meta ignores empty values, so it cannot clear a flag:
+                # drop it explicitly, exactly as prune.py --restore does
+                m = json.loads(con.execute("SELECT meta FROM items WHERE uid=?",
+                                           (uid,)).fetchone()[0])
+                m.pop("retired", None)
+                m.pop("retired_on", None)
+                con.execute("UPDATE items SET meta=? WHERE uid=?",
+                            (json.dumps(m, default=str), uid))
+                restored.append(uid)
     con.commit()
     skipped = len(arr) - written
     log(f"[import] {path}: {len(arr)} records, {len(parsed)} parsed, "
         f"{written} written, {skipped} not written {dict(why)}")
+    if rescore:
+        log(f"[import] restored {len(restored)} retired papers that Claude kept")
+        for uid in restored:
+            log(f"    restored {uid}")
     return written
 
 
