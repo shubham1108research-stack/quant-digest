@@ -1,0 +1,199 @@
+// /mcp -- a read-only MCP server over the archive (Streamable HTTP transport,
+// stateless, JSON responses; no server-initiated stream, so GET is 405).
+//
+// Lets the owner's own Claude (claude.ai custom connector, or Claude Code)
+// search and read the archive with their plan, so Ask / Council / Build style
+// work happens in Claude instead of on a paid API key behind the portal.
+//
+// AUTH: an OAuth bearer token from functions/oauth/* (see functions/_lib/
+// oauth.js for the trust model). This path bypasses Cloudflare Access, so
+// nothing here runs for a caller without a valid token.
+//
+// COST: search_papers embeds the query once with the same model the index was
+// built with (text-embedding-3-small at 256 dims, OPENAI_API_KEY), a few
+// millionths of a dollar per search. The other tools make no paid calls.
+import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
+import { abstractOf, loadArchive, passages, record, related, search, summaries } from "./_lib/archive.js";
+
+const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+const INSTRUCTIONS = "Quant Digest is a curated archive of ~23,000 quantitative-finance "
+  + "and macro papers, each scored for relevance to a systematic macro desk. Use search_papers "
+  + "to find candidates (hybrid semantic + full-text), get_paper for the abstract and scores, "
+  + "get_passages to quote the parsed full text where has_fulltext is true, and related_papers "
+  + "to widen from a paper you trust. Cite papers by title and url. Claims about a method's "
+  + "settings or data should come from passages, not from summaries or abstracts.";
+
+const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+
+const TOOLS = [
+  {
+    name: "search_papers",
+    title: "Search the archive",
+    description: "Hybrid search (semantic over title+abstract, BM25 over parsed full text, "
+      + "fused by reciprocal rank). Returns compact records: uid, title, authors, year, venue, "
+      + "url, score, summary, has_fulltext.",
+    inputSchema: { type: "object", properties: {
+      query: { type: "string", description: "What you are looking for, in plain words." },
+      limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
+      from_year: { type: "integer", description: "Earliest publication year." },
+      to_year: { type: "integer", description: "Latest publication year." },
+      topic: { type: "string", description: "Substring of topic, sleeve or relevance category, e.g. 'rates', 'fx', 'trend'." },
+      min_score: { type: "number", description: "Only papers whose archive score is at least this." },
+      fulltext_only: { type: "boolean", description: "Only papers with parsed full text." },
+      include_unverified: { type: "boolean", default: false },
+    }, required: ["query"], additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "get_paper",
+    title: "Get one paper",
+    description: "Metadata, scores, summary and abstract for one paper by uid.",
+    inputSchema: { type: "object", properties: { uid: { type: "string" } },
+      required: ["uid"], additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "get_passages",
+    title: "Read full-text passages",
+    description: "Parsed full-text passages (section + text) of one paper, where has_fulltext "
+      + "is true. With a query, the passages most relevant to it come first.",
+    inputSchema: { type: "object", properties: {
+      uid: { type: "string" },
+      query: { type: "string", description: "Optional: rank passages by these terms." },
+      limit: { type: "integer", minimum: 1, maximum: 40, default: 12 },
+    }, required: ["uid"], additionalProperties: false },
+    annotations: RO,
+  },
+  {
+    name: "related_papers",
+    title: "Related papers",
+    description: "Nearest neighbours of a paper in the archive's embedding space.",
+    inputSchema: { type: "object", properties: {
+      uid: { type: "string" },
+      limit: { type: "integer", minimum: 1, maximum: 25, default: 10 },
+      from_year: { type: "integer" }, to_year: { type: "integer" },
+      min_score: { type: "number" },
+    }, required: ["uid"], additionalProperties: false },
+    annotations: RO,
+  },
+];
+
+const clampInt = (v, lo, hi, d) => {
+  const n = parseInt(v, 10);
+  return isNaN(n) ? d : Math.max(lo, Math.min(hi, n));
+};
+
+function filterOf(a) {
+  return {
+    from_year: a.from_year ? parseInt(a.from_year, 10) : null,
+    to_year: a.to_year ? parseInt(a.to_year, 10) : null,
+    topic: a.topic ? String(a.topic).slice(0, 60) : "",
+    min_score: a.min_score != null && a.min_score !== "" ? Number(a.min_score) : null,
+    fulltext_only: !!a.fulltext_only,
+    include_unverified: !!a.include_unverified,
+  };
+}
+
+async function callTool(name, a, env, origin) {
+  const D = await loadArchive(env, origin);
+  if (name === "search_papers") {
+    const q = String(a.query || "").trim().slice(0, 500);
+    if (!q) throw new Error("query is required");
+    const r = await search(env, D, q, filterOf(a), clampInt(a.limit, 1, 25, 10));
+    return Object.assign({ query: q, count: r.results.length, results: r.results },
+      r.note ? { note: r.note } : {});
+  }
+  if (name === "get_paper") {
+    const i = D.rowOf.get(String(a.uid || ""));
+    if (i == null) throw new Error(`no paper with uid ${a.uid}`);
+    const [sums, abs] = await Promise.all([summaries(env, D, [i]), abstractOf(env, D, i)]);
+    return record(D, i, { summary: sums[i], abstract: abs });
+  }
+  if (name === "get_passages") {
+    const uid = String(a.uid || "");
+    if (!D.rowOf.has(uid)) throw new Error(`no paper with uid ${uid}`);
+    const r = await passages(env, D, uid, String(a.query || ""), clampInt(a.limit, 1, 40, 12));
+    if (!r) return { uid, has_fulltext: false, passages: [],
+      note: "no parsed full text for this paper; use get_paper for its abstract" };
+    return Object.assign({ uid, has_fulltext: true }, r);
+  }
+  if (name === "related_papers") {
+    const uid = String(a.uid || "");
+    const r = await related(env, D, uid, filterOf(a), clampInt(a.limit, 1, 25, 10));
+    if (!r) throw new Error(`no paper with uid ${uid}`);
+    return { uid, results: r };
+  }
+  throw new Error(`unknown tool: ${name}`);
+}
+
+const rpc = (id, result) => ({ jsonrpc: "2.0", id, result });
+const rpcErr = (id, code, message) => ({ jsonrpc: "2.0", id: id == null ? null : id, error: { code, message } });
+
+async function handle(msg, env, origin) {
+  if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+    return rpcErr(msg && msg.id, -32600, "invalid request");
+  }
+  const isNote = msg.id === undefined;
+  const p = msg.params || {};
+  switch (msg.method) {
+    case "initialize": {
+      const v = SUPPORTED.indexOf(p.protocolVersion) >= 0 ? p.protocolVersion : SUPPORTED[0];
+      return rpc(msg.id, { protocolVersion: v, capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "quant-digest", title: "Quant Digest archive", version: "1.0.0" },
+        instructions: INSTRUCTIONS });
+    }
+    case "ping": return rpc(msg.id, {});
+    case "tools/list": return rpc(msg.id, { tools: TOOLS });
+    case "tools/call": {
+      const tool = TOOLS.find((t) => t.name === p.name);
+      if (!tool) return rpcErr(msg.id, -32602, `unknown tool: ${p.name}`);
+      try {
+        const out = await callTool(p.name, p.arguments || {}, env, origin);
+        return rpc(msg.id, { content: [{ type: "text", text: JSON.stringify(out) }],
+          structuredContent: out, isError: false });
+      } catch (e) {
+        // a tool failure is a RESULT the model can read and act on, not a protocol error
+        return rpc(msg.id, { content: [{ type: "text", text: String(e.message || e) }], isError: true });
+      }
+    }
+    default:
+      if (isNote) return null;            // notifications/initialized and friends
+      return rpcErr(msg.id, -32601, `method not found: ${msg.method}`);
+  }
+}
+
+function unauthorized(origin) {
+  return jsonResponse({ error: "invalid_token", error_description: "a valid bearer token is required" },
+    401, { "www-authenticate":
+      `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` });
+}
+
+export async function onRequest({ request, env }) {
+  const origin = originOf(request);
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "POST, OPTIONS",
+      "access-control-allow-headers": "content-type, authorization, mcp-protocol-version, mcp-session-id",
+      "access-control-expose-headers": "www-authenticate" } });
+  }
+  // Authenticate first, for every method, so an anonymous probe learns nothing
+  // beyond where to get a token.
+  const grant = await checkBearer(env, request);
+  if (!grant) return unauthorized(origin);
+  if (request.method !== "POST") {
+    return new Response("This server does not open a stream; POST JSON-RPC instead.",
+      { status: 405, headers: { allow: "POST, OPTIONS" } });
+  }
+  let body;
+  try { body = await request.json(); } catch (e) {
+    return jsonResponse(rpcErr(null, -32700, "parse error"), 400);
+  }
+  if (Array.isArray(body)) {
+    const outs = (await Promise.all(body.map((m) => handle(m, env, origin)))).filter(Boolean);
+    return outs.length ? jsonResponse(outs) : new Response(null, { status: 202 });
+  }
+  const out = await handle(body, env, origin);
+  return out ? jsonResponse(out) : new Response(null, { status: 202 });
+}
