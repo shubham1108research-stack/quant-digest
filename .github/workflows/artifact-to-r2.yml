@@ -1,0 +1,67 @@
+name: Move database artifacts into R2
+
+# One-off clean-up tool. Older R2 backups were attached to runs as ARTIFACTS,
+# which on this public repository anyone signed in could download. This moves
+# each named artifact into the private bucket at backups/artifacts/<name>/,
+# checks every .db file (size and SQLite quick_check), and only then deletes
+# the artifact from GitHub. If any check fails, nothing is deleted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_ids:
+        description: "Space-separated artifact ids to move"
+        required: true
+
+permissions:
+  actions: write            # to read and then delete the artifacts
+  contents: read
+
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install boto3
+      - name: Move into R2, verify, delete from GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IDS: ${{ github.event.inputs.artifact_ids }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, re, sqlite3, subprocess, tempfile, zipfile, boto3
+          repo = os.environ["GITHUB_REPOSITORY"]
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          gh = lambda *a: subprocess.run(["gh", "api", *a], check=True, capture_output=True).stdout
+          for aid in os.environ["IDS"].split():
+              assert aid.isdigit(), aid
+              meta = json.loads(gh(f"repos/{repo}/actions/artifacts/{aid}"))
+              name = meta["name"]
+              assert re.fullmatch(r"r2-state-db-backup-[0-9TZ]+", name), f"refusing {name}"
+              with tempfile.TemporaryDirectory() as d:
+                  z = pathlib.Path(d, "a.zip")
+                  z.write_bytes(gh(f"repos/{repo}/actions/artifacts/{aid}/zip"))
+                  out = pathlib.Path(d, "x"); zipfile.ZipFile(z).extractall(out)
+                  files = sorted(p for p in out.rglob("*") if p.is_file())
+                  assert any(p.suffix in (".db", ".prev") for p in files), (name, files)
+                  for p in files:
+                      if p.name.endswith((".db", ".db.prev")):
+                          ok = sqlite3.connect(p).execute("pragma quick_check").fetchone()[0]
+                          assert ok == "ok", (p.name, ok)
+                      key = f"backups/artifacts/{name}/{p.relative_to(out).as_posix()}"
+                      cli.upload_file(str(p), b, key)
+                      got = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+                      assert got == p.stat().st_size, (key, got, p.stat().st_size)
+                      print(f"{key}\t{got} bytes")
+              subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/artifacts/{aid}"], check=True)
+              print(f"deleted artifact {aid} ({name}) from GitHub")
+          PY
