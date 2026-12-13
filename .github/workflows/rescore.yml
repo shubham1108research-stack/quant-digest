@@ -24,6 +24,10 @@ on:
         description: "Drop every scored_chars stamp first (only with force; makes the whole archive outstanding again)"
         type: boolean
         default: false
+      import_files:
+        description: "Space-separated claude_scores/*.json to IMPORT instead of scoring (no LLM or embedding calls)"
+        required: false
+        default: ""
 
 permissions:
   contents: read            # no git writes: state.db lives in R2
@@ -59,7 +63,36 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: python tools/dbsync.py pull
 
+      # IMPORT MODE: back the pulled database up INSIDE the private bucket
+      # (server-side copy, never an artifact -- this repository is public),
+      # then write the hand-scored file(s). Nothing is called that costs money.
+      - name: Back up state.db in R2 before importing
+        if: ${{ github.event.inputs.import_files != '' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3, hashlib
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-claude-import-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes sha256={hashlib.sha256(open('state.db','rb').read()).hexdigest()[:12]}")
+          PY
+
+      - name: Import Claude-scored files
+        if: ${{ github.event.inputs.import_files != '' }}
+        run: python tools/rescore.py --import-scores ${{ github.event.inputs.import_files }}
+
       - name: Score the backlog and label sleeves
+        if: ${{ github.event.inputs.import_files == '' }}
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -71,7 +104,7 @@ jobs:
       # papers (26% of the archive) with no vector and Ask silently searching
       # three-quarters of the corpus. Re-embed before committing.
       - name: Update semantic index
-        if: always()
+        if: ${{ always() && github.event.inputs.import_files == '' }}
         continue-on-error: true
         env:
           MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}

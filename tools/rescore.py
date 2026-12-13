@@ -57,6 +57,50 @@ def log(m):
     print(m, flush=True)
 
 
+def import_scores(con, path) -> int:
+    """Write scores produced OUTSIDE llm.rank -- by Claude, reading the same
+    rubric (llm._SYSTEM) by hand -- through the same parser and the same
+    _apply_score as an API run, so the stored fields are identical in shape.
+
+    The file is the JSON array the rubric asks for, each object also carrying
+    its "uid". Every record is stamped scored_by="claude" so these stay
+    distinguishable from (and filterable against) the OpenAI-scored set.
+
+    Never overwrites: a paper that already has a rank_score is skipped, so an
+    import can only fill gaps. No embeddings are invalidated -- re-embedding
+    is a paid call, and the existing abstract-based vector stays valid.
+    """
+    raw = pathlib.Path(path).read_text(encoding="utf-8")
+    arr = json.loads(raw)
+    uid_of = {int(o["i"]): o["uid"] for o in arr}
+    parsed = llm._parse(raw)
+    written = skipped = 0
+    why = collections.Counter()
+    for i, s in parsed.items():
+        uid = uid_of.get(i)
+        row = con.execute("SELECT meta FROM items WHERE uid=?", (uid,)).fetchone()
+        if not row:
+            why["uid not in state.db"] += 1
+            continue
+        it = json.loads(row[0] or "{}")
+        if it.get("rank_score") is not None:
+            why["already scored -- left alone"] += 1
+            continue
+        s["_scored_by"] = "claude"
+        llm._apply_score(it, s)
+        patch = {k: it[k] for k in SCORE_FIELDS if k in it}
+        if it.get("tags"):
+            patch["tags"] = it["tags"]
+        patch[SCORED_CHARS_KEY] = config.ABSTRACT_CHARS
+        if store.update_meta(con, uid, patch):
+            written += 1
+    con.commit()
+    skipped = len(arr) - written
+    log(f"[import] {path}: {len(arr)} records, {len(parsed)} parsed, "
+        f"{written} written, {skipped} not written {dict(why)}")
+    return written
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0)
@@ -72,9 +116,19 @@ def main():
                     help="within each group, take the most recently seen "
                          "papers first, so a --limit run reaches the latest "
                          "digest's misses before the older backlog")
+    ap.add_argument("--import-scores", nargs="+", default=None, metavar="JSON",
+                    help="write rubric scores from these files (Claude-scored), "
+                         "no LLM calls; never overwrites an existing score")
     args = ap.parse_args()
 
     con = store.connect()
+
+    if args.import_scores:
+        total = sum(import_scores(con, p) for p in args.import_scores)
+        n = sum(1 for (m,) in con.execute("SELECT meta FROM items")
+                if m and json.loads(m).get("scored_by") == "claude")
+        log(f"[import] wrote {total} this run; {n} claude-scored papers in total")
+        return
 
     if args.clear_stamps:
         # The stamp records "already re-scored at the current abstract cap".
