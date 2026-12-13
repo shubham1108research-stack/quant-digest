@@ -145,13 +145,18 @@ def main():
     # refuses loudly rather than writing an empty index if it has not.
     run(["tools/bm25.py", "build"], required=True)
 
+    # The /mcp connector's compact copy of the archive (functions/mcp.js).
+    # NOT required: the portal does not read it, and a connector failure must
+    # not block a portal deploy. The connector reports its absence by name.
+    run(["tools/mcp_index.py"], required=False)
+
     if not args.skip_map:
         run(["tools/map.py", "--clusters", "24"], required=False)
 
     docs = ROOT / "docs"
     print("\n[prepare] docs/ artefacts:", flush=True)
     for name in ("vec.bin", "vec.json", "edges.bin", "bm25.bin", "bm25.json",
-                 "map.json", "artifacts.json"):
+                 "map.json", "artifacts.json", "mcp/meta.json"):
         f = docs / name
         print(f"    {name:<12} {'%.1f MB' % (f.stat().st_size/1e6) if f.exists() else 'MISSING'}",
               flush=True)

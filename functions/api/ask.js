@@ -493,8 +493,10 @@ function systemFor(shape) {
 // why the existing index sits at 1024 dims and vec.bin is ~9 MB that every
 // visitor downloads. tools/embed.py resolves the ACTUAL width from the
 // response rather than trusting the request, so an ignored parameter is
-// discovered rather than assumed.
-async function embed(text, model, dim, env) {
+// discovered rather than assumed.
+// Exported for functions/_lib/archive.js (the /mcp connector), so both embed
+// a query exactly the same way.
+export async function embed(text, model, dim, env) {
   const name = model || EMBED_FALLBACK;
   const url = EMBED_URLS[name];
   if (!url) throw new Error(`no embedding endpoint known for "${name}"`);

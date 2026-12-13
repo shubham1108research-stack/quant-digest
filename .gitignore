@@ -136,3 +136,7 @@ export/*.npy
 # Cloudflare bot check by disguising automation. Kept locally as evidence of
 # what was rejected; must never be vendored into this repo.
 ssrn-pdf-downloader-main/
+
+# The /mcp connector's compact archive copy (tools/mcp_index.py), built at
+# deploy time from archive.json and vec.json like the other indexes above.
+docs/mcp/
