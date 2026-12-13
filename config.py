@@ -398,7 +398,10 @@ MISTRAL_MODEL = "mistral-small-latest"   # Mistral (fallback if MISTRAL_API_KEY 
 # concision to decide. DeepSeek scored joint-second on judgement at roughly a
 # fifth of the price, and was the most concise. One key fronts every model, so
 # swapping candidates later is a one-line change.
-OPENROUTER_MODEL = "deepseek/deepseek-v3.2"
+# Now a FREE model: the account has no credit and deepseek-v3.2 returned 402
+# on every call. Checked against GET /api/v1/models on 2026-12-13. Must match
+# OPENROUTER_MODEL in functions/api/ask.js.
+OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 # OpenAI, now the PRIMARY provider rather than the last resort -- the free
 # tiers are gone. Split by job, because one model everywhere is the wrong
 # shape: synthesis is a handful of calls a day at high value each, while

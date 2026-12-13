@@ -279,6 +279,10 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
 .reask{font-family:var(--sans);font-size:11px;color:var(--muted);background:none;
   border:0;cursor:pointer;text-decoration:underline;margin-left:6px;padding:0;}
 .reask:hover{color:var(--accent);}
+.dlrow{margin:8px 0 0;display:flex;gap:8px}
+.dlbtn{font-family:var(--sans);font-size:11.5px;font-weight:600;color:var(--ink);
+  background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:4px 10px;cursor:pointer}
+.dlbtn:hover{color:var(--accent);border-color:var(--accent)}
 .qa{margin:22px 0 8px;padding-top:18px;border-top:1px solid var(--line);}
 .qa:first-of-type{border-top:0;}
 .qq{font-family:var(--serif);font-size:20px;font-weight:600;line-height:1.35;margin-bottom:12px;}
@@ -1668,7 +1672,7 @@ function saveChats(){
   // answer cache -- persisting everything would evict the conversations.
   try{
     localStorage.setItem(CHATS_KEY,JSON.stringify(CHATS.slice(0,CHAT_MAX).map(c=>({
-      id:c.id,title:c.title,ts:c.ts,
+      id:c.id,title:c.title,ts:c.ts,mode:c.mode,
       turns:(c.turns||[]).filter(t=>t.state==='done').slice(-CHAT_TURNS).map(t=>({
         q:t.q,answer:t.answer,model:t.model,quotes:t.quotes,
         council:t.council,councilSolo:t.councilSolo,
@@ -1704,6 +1708,26 @@ const GRAPH_W=0.12;                   // how much graph mass can lift a paper's 
 const ASK_RECALL=500;                 // candidates pulled by embedding similarity
 const ASK_SCAN=96;                    // papers actually examined for content
 const ASK_DEEP=18;                    // papers read in full (top of the ranking)
+const CARRY_TURNS=2;                  // earlier questions a follow-up retrieves with
+const CARRY_MAX=12;                   // earlier-cited papers carried into a follow-up
+// The archive papers the thread's last answers cited, most recent first,
+// shaped like retrieval candidates so they flow through the same reading path.
+let _ROW_BY_UID=null;
+function carriedPapers(prior){
+  if(!prior.length||!VEC_UIDS)return [];
+  if(!_ROW_BY_UID){_ROW_BY_UID=new Map();VEC_UIDS.forEach((u,i)=>_ROW_BY_UID.set(u,i));}
+  const seen=new Set(),out=[];
+  prior.slice(-CARRY_TURNS).reverse().forEach(t=>(t.sources||[]).forEach(s=>{
+    const u=s&&!s._external&&s.uid;
+    if(!u||seen.has(u)||out.length>=CARRY_MAX)return;
+    const it=ITEM_BY_UID[u];
+    if(!it)return;
+    seen.add(u);
+    out.push(Object.assign({},it,{_row:_ROW_BY_UID.has(u)?_ROW_BY_UID.get(u):-1,
+      _sim:0,_mass:0,_carried:true}));
+  }));
+  return out;
+}
 const SCAN_BATCH=16;                  // papers per screening call; fanned out in parallel
 // weights: relevance to the QUESTION dominates; the archive's own quality score
 // breaks ties so a strong paper outranks a mediocre one on equal topical fit
@@ -2242,6 +2266,15 @@ async function doAsk(q,force){
   if(asking||!q.trim())return;
   if(!VEC||!VEC_UIDS){renderAsk('The semantic index has not been built yet — run the "Semantic Index" workflow once.');return;}
   const turns=curTurns();
+  // A FOLLOW-UP IS NOT A NEW SEARCH. "Now build it" or "what about costs?"
+  // embeds to almost nothing on its own, so retrieving on it alone threw away
+  // the papers the thread had already settled on and filled Build's literature
+  // with whatever those few words happened to match. Retrieval now runs on the
+  // thread's recent questions plus this one, and the papers the last answers
+  // cited are carried forward at the top of the reading set.
+  const prior=turns.filter(t=>t.state==='done'&&!/^(Add PDF|Implement):/.test(t.q||''));
+  const rq=prior.length?prior.slice(-CARRY_TURNS).map(t=>t.q).concat([q]).join(' . '):q;
+  const carried=carriedPapers(prior);
   // The cache is keyed by question alone, so it is only safe on the FIRST turn.
   // Mid-conversation the same words mean something different -- "and in FX?"
   // depends entirely on what came before -- and replaying a stored answer there
@@ -2264,7 +2297,7 @@ async function doAsk(q,force){
     // being paid for.
     const lex=loadBm25();
     const er=await fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({mode:'embed',q:q,model:VEC_MODEL,dim:VEC_DIM})});
+      body:JSON.stringify({mode:'embed',q:rq,model:VEC_MODEL,dim:VEC_DIM})});
     const ej=await er.json();
     if(!er.ok)throw new Error(ej.error||'embed failed');
     // a width mismatch means query and index are in different vector spaces --
@@ -2275,7 +2308,7 @@ async function doAsk(q,force){
     const cands=retrieve(ej.vec,ASK_RECALL);
     // stage 2: re-order by question-relevance BLENDED with the archive's own
     // scores -- free, instant, and it reuses work the pipeline already did
-    const terms=qTerms(q);
+    const terms=qTerms(rq);
     // Ordering for the GRAPH SEED only. fuseRank decides the final order.
     cands.forEach(c=>{c._rank=askRank(c,terms);});
     cands.sort((a,b)=>b._rank-a._rank);
@@ -2318,6 +2351,16 @@ async function doAsk(q,force){
       }
     }
     fuseRank(cands,terms);
+    // carried papers lead, so they are read in full rather than re-competing
+    // against a ranking built from a two-word follow-up
+    if(carried.length){
+      const cu=new Set(carried.map(c=>c.uid));
+      const rest0=cands.filter(c=>!cu.has(_uid(c)));
+      cands.length=0;
+      carried.forEach(c=>cands.push(c));
+      rest0.forEach(c=>cands.push(c));
+      turn.carried=carried.length;
+    }
     turn.viaGraph=viaGraph;turn.viaLex=viaLex;
     const scanSet=cands.slice(0,ASK_SCAN);
     turn.scanned=cands.length;turn.state='reading';
@@ -2344,7 +2387,7 @@ async function doAsk(q,force){
       for(let i=0;i<rest.length;i+=SCAN_BATCH)batches.push(rest.slice(i,i+SCAN_BATCH));
       const res=await Promise.all(batches.map(b=>
         fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
-          body:JSON.stringify({mode:'scan',q:q,
+          body:JSON.stringify({mode:'scan',q:rq,
             papers:b.map(p=>({i:p._row,title:p.title,text:p._full}))})})
         .then(r=>r.json()).then(j=>j.found||[]).catch(()=>[])));
       res.flat().forEach(f=>{if(f&&f.i!=null&&f.f)foundBy[f.i]=String(f.f);});
@@ -2408,7 +2451,7 @@ async function doAsk(q,force){
       turn.state='outside';renderAsk();
       try{
         const or_=await fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
-          body:JSON.stringify({mode:'outside',q:q})});
+          body:JSON.stringify({mode:'outside',q:rq.slice(-300)})});
         const oj=await or_.json();
         if(or_.ok){
           const known=knownUids();
@@ -2938,6 +2981,39 @@ function councilBlock(t,ti){
     ${part('Challenge — evidence',c.evidence)}
     ${part('Challenge — implementation',c.implementation)}</div>`;
 }
+// A Build answer is a document someone keeps, not a chat bubble: save it with
+// its numbered sources so every [n] still resolves once it leaves the page.
+// .md is the answer verbatim; .doc is the rendered HTML with a Word MIME type,
+// which Word and Google Docs both open without a converter library.
+function downloadTurn(ti,fmt){
+  const t=curTurns()[ti];
+  if(!t||!t.answer)return;
+  const NL=String.fromCharCode(10);
+  const srcs=(t.sources||[]).map((p,i)=>'['+(i+1)+'] '+(p.title||'')
+    +(p.authors?' — '+p.authors:'')+(p.date||p.seen?' ('+(p.date||p.seen)+')':'')
+    +(p.url?' '+p.url:''));
+  const base=(t.q||'answer').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60)||'answer';
+  let blob,name;
+  if(fmt==='doc'){
+    const html='<html><head><meta charset="utf-8"><title>'+esc(t.q||'')+'</title></head><body>'
+      +'<h1>'+esc(t.q||'')+'</h1>'+md(t.answer,ti)
+      +(srcs.length?'<h2>Sources</h2><ol>'+(t.sources||[]).map(p=>'<li>'
+        +(p.url?'<a href="'+esc(p.url)+'">'+esc(p.title||'')+'</a>':esc(p.title||''))
+        +(p.authors?' — '+esc(p.authors):'')+(p.date||p.seen?' ('+esc(p.date||p.seen)+')':'')
+        +'</li>').join('')+'</ol>':'')
+      +(t.model?'<p><em>answered by '+esc(t.model)+'</em></p>':'')+'</body></html>';
+    blob=new Blob([html],{type:'application/msword'});name=base+'.doc';
+  }else{
+    const text='# '+(t.q||'')+NL+NL+t.answer+NL
+      +(srcs.length?NL+'## Sources'+NL+NL+srcs.join(NL)+NL:'')
+      +(t.model?NL+'_answered by '+t.model+'_'+NL:'');
+    blob=new Blob([text],{type:'text/markdown;charset=utf-8'});name=base+'.md';
+  }
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+}
 let _lastTurns=-1;
 function renderAsk(notice){
   if(!VEC||!ARCHIVE_DATA){
@@ -2968,7 +3044,8 @@ function renderAsk(notice){
     else body='<div class="answer">'+md(t.answer,ti)+'</div>'
       +quoteBadge(t.quotes)
       +councilBlock(t,ti)
-      +(t.model?'<div class="bywhom">answered by '+esc(t.model)+'</div>':'');
+      +(t.model?'<div class="bywhom">answered by '+esc(t.model)+'</div>':'')
+      +(t.answer?`<div class="dlrow"><button class="dlbtn" data-dl="${ti}" data-fmt="md" title="Save this answer and its numbered sources as a Markdown file">Download .md</button><button class="dlbtn" data-dl="${ti}" data-fmt="doc" title="Save as a document that opens in Word or Google Docs">Download .doc</button></div>`:'');
     const src=(t.sources&&t.state==='done')?'<div class="srch">Sources</div>'+t.sources.map((p,i)=>
       `<div class="src" id="src-${ti}-${i+1}"><span class="sn">${i+1}</span>
         <div><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>
@@ -3015,6 +3092,7 @@ function renderAsk(notice){
   document.querySelectorAll('.exq').forEach(b=>b.onclick=()=>doAsk(b.dataset.q));
   document.querySelectorAll('.reask').forEach(b=>b.onclick=()=>doAsk(b.dataset.q,true));
   document.querySelectorAll('.addbtn:not(.done)').forEach(b=>b.onclick=()=>addPaper(b));
+  document.querySelectorAll('.dlbtn').forEach(b=>b.onclick=()=>downloadTurn(+b.dataset.dl,b.dataset.fmt));
   typesetMath($('view'));
   // a new turn now appears at the BOTTOM, so bring it into view rather than
   // leaving the reader looking at the top of a conversation they have read
