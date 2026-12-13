@@ -2274,7 +2274,9 @@ async function doAsk(q,force){
   // cited are carried forward at the top of the reading set.
   const prior=turns.filter(t=>t.state==='done'&&!/^(Add PDF|Implement):/.test(t.q||''));
   const rq=prior.length?prior.slice(-CARRY_TURNS).map(t=>t.q).concat([q]).join(' . '):q;
-  const carried=carriedPapers(prior);
+  // Implement turns are left out of the retrieval text (their "question" is a
+  // title) but the paper they read is still part of this tab's literature.
+  const carried=carriedPapers(turns.filter(t=>t.state==='done'));
   // The cache is keyed by question alone, so it is only safe on the FIRST turn.
   // Mid-conversation the same words mean something different -- "and in FX?"
   // depends entirely on what came before -- and replaying a stored answer there
@@ -2482,11 +2484,16 @@ async function doAsk(q,force){
     // a Worker's limits, and it lets the UI show which stage is running instead
     // of one long opaque wait.
     if(askMode()==='council'){
+      // The TAB's earlier exchanges, so a council convened mid-thread argues
+      // about what this conversation has already established -- not a fresh
+      // question with no past. Same list Ask and Build send.
+      const hist=turns.slice(0,-1).filter(t=>t.state==='done')
+                     .slice(-HIST_SEND).map(t=>({q:t.q,a:t.answer||''}));
       const call=async (role,prior,rotate)=>{
         const r=await fetch('/api/ask',{method:'POST',
           headers:{'content-type':'application/json'},
           body:JSON.stringify({mode:'council',role:role,q:q,ctx:ctxAll,
-                               prior:prior||'',rotate:rotate})});
+                               prior:prior||'',rotate:rotate,history:hist})});
         const j=await r.json();
         if(!r.ok)throw new Error(j.error||(role+' failed'));
         return {text:j.answer||'',model:j.model||''};
@@ -2821,7 +2828,7 @@ const PDF_AUTO_FAILED={};
 // someone who would have to go and download that exact file first.
 async function implementFromPdf(uid,url){
   const it=ITEM_BY_UID[uid];
-  setView('ask'); newChat(true);
+  setView('ask'); chatForPaper();
   const chat=curChat(); const turns=chat?chat.turns:[];
   const label='Add PDF: '+((it&&it.title)||uid);
   const turn={q:label,state:'passages',ts:Date.now()};
@@ -2857,7 +2864,7 @@ function addPdf(uid){
     const f=inp.files&&inp.files[0];
     if(!f)return;
     setView('ask');
-    newChat(true);
+    chatForPaper();
     const chat=curChat(); const turns=chat?chat.turns:[];
     const turn={q:'Add PDF: '+((it&&it.title)||uid),state:'passages',ts:Date.now()};
     turns.push(turn); titleChat(); renderAsk();
@@ -2882,8 +2889,9 @@ async function openImplement(uid){
     await loadFtIndex();
     const it=ITEM_BY_UID[uid];
     if(!it){alert('That paper is not in the loaded archive.');return;}
-    newChat(true);
-    const chat=curChat();if(chat)chat.mode='analyse';   // implement is per-turn
+    chatForPaper();
+    // implement is per-turn: the tab keeps whatever mode it was in
+    const chat=curChat();
     const turns=chat?chat.turns:[];
     const q='Implement: '+(it.title||uid);
     const turn={q:q,state:'passages',ts:Date.now()};
@@ -2918,6 +2926,11 @@ async function openImplement(uid){
     asking=false;saveChats();renderAsk();
   });
 }
+// A paper opened from the archive joins the tab the reader is working in, so
+// Ask, Build and Council there can all use it. It used to open a new tab every
+// time, which cut it off from the thread it was meant to feed. Only when no
+// tab exists yet is one made.
+function chatForPaper(){ if(!curChat())newChat(true); }
 // The first question a conversation asks is what it is about, so it names it.
 function titleChat(){
   const c=curChat();if(!c)return;
