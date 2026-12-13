@@ -13,7 +13,7 @@
 // Claude, supplies the semantics by searching several phrasings), and
 // related_papers uses the vectors already stored in vec.bin.
 import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
-import { abstractOf, loadArchive, passages, record, related, search, summaries } from "./_lib/archive.js";
+import { abstractOf, loadArchive, passages, queued, record, related, search, summaries } from "./_lib/archive.js";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -53,7 +53,8 @@ const TOOLS = [
   {
     name: "get_paper",
     title: "Get one paper",
-    description: "Metadata, scores, summary and abstract for one paper by uid.",
+    description: "Metadata, scores, summary and abstract for one paper by uid. Also answers for "
+      + "papers still in the daily scoring queue (queued: true, abstract but no score yet).",
     inputSchema: { type: "object", properties: { uid: { type: "string" } },
       required: ["uid"], additionalProperties: false },
     annotations: RO,
@@ -110,8 +111,13 @@ async function callTool(name, a, env, origin) {
       r.note ? { note: r.note } : {});
   }
   if (name === "get_paper") {
-    const i = D.rowOf.get(String(a.uid || ""));
-    if (i == null) throw new Error(`no paper with uid ${a.uid}`);
+    const uid = String(a.uid || "");
+    const i = D.rowOf.get(uid);
+    if (i == null) {
+      const q = await queued(env, D, uid);
+      if (q) return q;
+      throw new Error(`no paper with uid ${a.uid}`);
+    }
     const [sums, abs] = await Promise.all([summaries(env, D, [i]), abstractOf(env, D, i)]);
     return record(D, i, { summary: sums[i], abstract: abs });
   }

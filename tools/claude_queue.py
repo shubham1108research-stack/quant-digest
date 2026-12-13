@@ -53,10 +53,12 @@ LEVEL_AXES = ("relevance", "generality", "contribution", "testability", "desk_fi
 MAX_RECORDS = 2000
 
 
-def export(out: pathlib.Path, limit: int) -> int:
+def pending(con) -> list:
+    """The unscored, unretired papers, newest first, as (first_seen, uid, title,
+    meta). The ONE definition of the queue: export() publishes it (without
+    abstracts) and tools/mcp_index.py serves it, abstracts included, to the
+    OAuth-only connector so the routine's get_paper(uid) can read them."""
     import scoring
-    import store
-    con = store.connect()
     rows = []
     for uid, title, meta, first_seen in con.execute(
             "SELECT uid, title, meta, first_seen FROM items"):
@@ -69,8 +71,15 @@ def export(out: pathlib.Path, limit: int) -> int:
         if m.get("retired") or m.get("rank_score") is not None:
             continue
         rows.append((str(first_seen or ""), uid, title, m))
-    con.close()
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)     # newest first
+    return rows
+
+
+def export(out: pathlib.Path, limit: int) -> int:
+    import store
+    con = store.connect()
+    rows = pending(con)
+    con.close()
     items = [{
         "uid": uid, "title": title[:400],
         "source": m.get("source") or "",
