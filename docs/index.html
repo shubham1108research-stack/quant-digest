@@ -381,6 +381,7 @@ table.cot td.p{width:26%}
 .askmode button+button{border-left:1px solid var(--line)}
 .askmode button:hover:not(.on){color:var(--accent)}
 .askmode button.on{background:var(--ink);color:var(--panel)}
+.askbox button.askclaude{background:var(--panel);color:var(--accent);border:1px solid var(--line)}
 .bwrap{max-width:none;padding:22px 20px 60px}
 .bhead{font-family:var(--sans);font-size:12px;color:var(--muted);margin:0 0 12px;line-height:1.55}
 .bform{display:flex;gap:8px;margin:0 0 6px}
@@ -2632,7 +2633,32 @@ async function doAsk(q,force){
   asking=false;saveChats();renderAsk();
 }
 function askSubmit(){
-  const el=$('askq');const q=el.value;el.value='';doAsk(q);
+  const el=$('askq');const q=el.value;
+  if(askMode()==='litreview'){openInClaude(q);return;}
+  el.value='';doAsk(q);
+}
+// OPEN IN CLAUDE. The site cannot use a Claude plan -- only an API key, billed
+// per call -- so these hand the question to claude.ai, where the Quant Digest
+// connector (functions/mcp.js) does the searching. The prompt rides in the
+// link (claude.ai/new?q=) AND on the clipboard, so if claude.ai ever stops
+// pre-filling, pasting still works. Nothing is sent anywhere by this page.
+const CLAUDE_COMMON=[
+  'Use my Quant Digest connector (search_papers, get_paper, get_passages, related_papers) to work from my research archive.',
+  'Search several phrasings before you answer, and read passages from the papers you lean on most.',
+  'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.'];
+const CLAUDE_TASK={
+  analyse:'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
+  council:'Task: run a council on the question below. Argue it from three named perspectives, each grounded in papers from the archive: the Proponent, the Empirical Skeptic (data snooping, decay after publication, sample periods) and the Practitioner (costs, capacity, implementation). Then reconcile them into a verdict, with your confidence and the evidence that would change it.',
+  build:'Task: write a research note for building what is described below, as a downloadable Markdown document: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.',
+  litreview:'Task: a literature review of the topic below, from the archive. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'};
+function openInClaude(q){
+  q=String(q||'').trim();
+  if(!q){toast('Type a question first.');return;}
+  const NL2=String.fromCharCode(10,10);
+  const prompt=CLAUDE_COMMON.join(' ')+NL2+(CLAUDE_TASK[askMode()]||CLAUDE_TASK.analyse)+NL2+q;
+  try{navigator.clipboard.writeText(prompt).catch(()=>{});}catch(e){}
+  window.open('https://claude.ai/new?q='+encodeURIComponent(prompt),'_blank','noopener');
+  toast('Opened claude.ai — if the box is empty, paste (it is on your clipboard) and press Enter.');
 }
 // IMPLEMENT: one paper, read closely, turned into a specification.
 //
@@ -3148,6 +3174,8 @@ function renderAsk(notice){
         title="Architecture, data plan, pseudocode, traps and how to validate it">Build</button>
       <button data-mode2="council" class="${askMode()==='council'?'on':''}"
         title="A position, challenged on evidence and on implementation, then reconciled — four model calls, slower">Council</button>
+      <button data-mode2="litreview" class="${askMode()==='litreview'?'on':''}"
+        title="A ranked, themed reading list from the archive, with gaps — runs in claude.ai through your connector">Lit review</button>
     </div>
     <div class="askbox"><textarea id="askq" rows="2" placeholder="${
       askMode()==='build'
@@ -3155,12 +3183,17 @@ function renderAsk(notice){
                        :'What are you building? — e.g. a multi-asset strategy using graph neural networks')
         : askMode()==='council'
         ? 'A question worth arguing about — e.g. does trend following still work post-2010?'
+        : askMode()==='litreview'
+        ? 'A topic to review — e.g. carry across asset classes and its crash risk'
         : (turns.length?'Follow up — it remembers this conversation'
                        :'Ask anything about the archive — e.g. what does the evidence say about trend decay?')
     }"></textarea>
-      <button id="asksend" ${asking?'disabled':''}>${asking?'…':(askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button></div>
-    <label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`;
+      <button id="asksend" ${asking?'disabled':''}>${asking?'…':(askMode()==='litreview'?'Open in Claude':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
+      ${askMode()==='litreview'?'':'<button id="askclaude" class="askclaude" title="Run this in claude.ai instead, through your Quant Digest connector — no API cost">Open in Claude</button>'}</div>
+    ${askMode()==='litreview'?'<div class="outtog">Runs in claude.ai on your plan: it searches this archive through your Quant Digest connector. The answer stays in claude.ai.</div>':''}
+    ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
+  const oc=$('askclaude');if(oc)oc.onclick=()=>{const el=$('askq');openInClaude(el.value);};
   document.querySelectorAll('[data-mode2]').forEach(b=>b.onclick=()=>setAskMode(b.dataset.mode2));
   const ta=$('askq');
   if(ta){ta.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();askSubmit();}};ta.focus();}
