@@ -1674,7 +1674,7 @@ function saveChats(){
     localStorage.setItem(CHATS_KEY,JSON.stringify(CHATS.slice(0,CHAT_MAX).map(c=>({
       id:c.id,title:c.title,ts:c.ts,mode:c.mode,
       turns:(c.turns||[]).filter(t=>t.state==='done').slice(-CHAT_TURNS).map(t=>({
-        q:t.q,answer:t.answer,model:t.model,quotes:t.quotes,
+        q:t.q,answer:t.answer,model:t.model,quotes:t.quotes,lexical:t.lexical,
         council:t.council,councilSolo:t.councilSolo,
         state:'done',ts:t.ts,cached:t.cached,
         sources:(t.sources||[]).map(x=>({title:x.title,url:x.url,authors:x.authors,
@@ -1832,6 +1832,41 @@ function loadBm25(){
     });
   return bmPromise;
 }
+// The SECOND lexical index: every published paper's title + abstract +
+// summary (tools/bm25.py build-meta). Ask falls back to it when the question
+// cannot be embedded -- no OpenAI credit, or the key is gone -- so Ask keeps
+// working as keyword search instead of failing outright.
+let BMM=null,bmmPromise=null;
+function loadBm25m(){
+  if(BMM)return Promise.resolve(BMM);
+  if(bmmPromise)return bmmPromise;
+  bmmPromise=Promise.all([
+    fetch('bm25m.bin').then(r=>{if(!r.ok)throw new Error('bm25m.bin '+r.status);return r.arrayBuffer();}),
+    fetch('bm25m.json').then(r=>{if(!r.ok)throw new Error('bm25m.json '+r.status);return r.json();})
+  ]).then(([buf,meta])=>{BMM=parseBm25(buf,meta);return BMM;})
+    .catch(e=>{console.warn('[ask] title/abstract index unavailable:',(e&&e.message)||e);bmmPromise=null;return null;});
+  return bmmPromise;
+}
+// Keyword recall over the whole archive, shaped like retrieve()'s output.
+// _sim is set from the keyword score (0..127, the range a cosine occupies in
+// retrieve) so every later stage -- graph seed, fusion -- orders by it.
+async function lexRetrieve(q,k){
+  const M=await loadBm25m(),terms=qTerms(q);
+  if(!M||!terms.length)return [];
+  if(!_ROW_BY_UID){_ROW_BY_UID=new Map();(VEC_UIDS||[]).forEach((u,i)=>_ROW_BY_UID.set(u,i));}
+  const hits=bmSearch(terms,k*2,M);
+  const top=hits.length?hits[0][1]:1;
+  const out=[],seen=new Set();
+  for(const [uid,s] of hits){
+    const it=ITEM_BY_UID[uid];
+    if(!it||it.unverified||seen.has(it.title))continue;
+    seen.add(it.title);
+    out.push(Object.assign({},it,{_row:_ROW_BY_UID.has(uid)?_ROW_BY_UID.get(uid):-1,
+      _sim:127*s/top,_lex:true}));
+    if(out.length>=k)break;
+  }
+  return out;
+}
 function parseBm25(buf,meta){
   const dv=new DataView(buf),u8=new Uint8Array(buf);
   if(String.fromCharCode(u8[0],u8[1],u8[2],u8[3])!=='QBM1')
@@ -1854,13 +1889,14 @@ function parseBm25(buf,meta){
 // Bytewise binary search over the sorted term blob. Terms are [a-z0-9]+, so
 // byte order and string order agree, and nothing has to decode 118,404 terms
 // to find one.
-function bmFind(term){
+function bmFind(term,B){
+  const X=B||BM;
   const key=[];for(let i=0;i<term.length;i++)key.push(term.charCodeAt(i));
-  let lo=0,hi=BM.nterms-1;
+  let lo=0,hi=X.nterms-1;
   while(lo<=hi){
-    const mid=(lo+hi)>>1,a=BM.toff[mid],b=BM.toff[mid+1];
+    const mid=(lo+hi)>>1,a=X.toff[mid],b=X.toff[mid+1];
     let cmp=0;const len=Math.min(b-a,key.length);
-    for(let i=0;i<len;i++){const d=BM.termblob[a+i]-key[i];if(d){cmp=d;break;}}
+    for(let i=0;i<len;i++){const d=X.termblob[a+i]-key[i];if(d){cmp=d;break;}}
     if(!cmp)cmp=(b-a)-key.length;
     if(!cmp)return mid;
     if(cmp<0)lo=mid+1;else hi=mid-1;
@@ -1869,29 +1905,31 @@ function bmFind(term){
 }
 // Okapi BM25, the same arithmetic as tools/bm25.py's reader. Returns
 // [[uid,score],...] descending.
-function bmSearch(terms,limit){
-  if(!BM)return[];
+// B selects the index: the full-text one (BM, the default) or bm25m.
+function bmSearch(terms,limit,B){
+  const X=B||BM;
+  if(!X)return[];
   const score=new Map(),done=new Set();
   for(const t of terms){
     if(done.has(t))continue;
     done.add(t);
-    const i=bmFind(t);
+    const i=bmFind(t,X);
     if(i<0)continue;
-    const s=BM.poff[i],e=BM.poff[i+1],df=e-s;
+    const s=X.poff[i],e=X.poff[i+1],df=e-s;
     if(!df)continue;
-    const idf=Math.log(1+(BM.n-df+0.5)/(df+0.5));
+    const idf=Math.log(1+(X.n-df+0.5)/(df+0.5));
     for(let r=s;r<e;r++){
-      const off=r*(BM.w+1);
-      const doc=BM.w===2
-        ?(BM.post[off]|(BM.post[off+1]<<8))
-        :(BM.post[off]|(BM.post[off+1]<<8)|(BM.post[off+2]<<16)|(BM.post[off+3]<<24));
-      const tf=BM.post[off+BM.w],dl=BM.dlen[doc]||1;
-      const denom=tf+BM25_K1*(1-BM25_B+BM25_B*dl/BM.avgdl);
+      const off=r*(X.w+1);
+      const doc=X.w===2
+        ?(X.post[off]|(X.post[off+1]<<8))
+        :(X.post[off]|(X.post[off+1]<<8)|(X.post[off+2]<<16)|(X.post[off+3]<<24));
+      const tf=X.post[off+X.w],dl=X.dlen[doc]||1;
+      const denom=tf+BM25_K1*(1-BM25_B+BM25_B*dl/X.avgdl);
       score.set(doc,(score.get(doc)||0)+idf*(tf*(BM25_K1+1))/denom);
     }
   }
   return [...score.entries()].sort((a,b)=>b[1]-a[1]).slice(0,limit)
-    .map(e=>[BM.uids[e[0]],e[1]]);
+    .map(e=>[X.uids[e[0]],e[1]]);
 }
 
 // Reciprocal Rank Fusion over five lists. Ports eval/run.py's _rescore rrf
@@ -2129,7 +2167,9 @@ const ABS_SHARD={};
 async function loadAbstracts(picks){
   const miss=picks.filter(p=>!(READ[p.uid]&&READ[p.uid].a));
   if(miss.length){
-    const need=[...new Set(miss.map(p=>Math.floor(p._row/VEC_SHARD)))]
+    // _row is -1 for a paper with no vector (found by keyword search, or added
+    // while embedding was unavailable): it has no abstract shard to fetch
+    const need=[...new Set(miss.filter(p=>p._row>=0).map(p=>Math.floor(p._row/VEC_SHARD)))]
       .filter(s=>!(s in ABS_SHARD));
     await Promise.all(need.map(s=>
       // A shard is keyed by ROW INDEX, and row indices only mean anything
@@ -2298,16 +2338,27 @@ async function doAsk(q,force){
     // latency to the first question rather than hiding it behind one already
     // being paid for.
     const lex=loadBm25();
-    const er=await fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({mode:'embed',q:rq,model:VEC_MODEL,dim:VEC_DIM})});
-    const ej=await er.json();
-    if(!er.ok)throw new Error(ej.error||'embed failed');
-    // a width mismatch means query and index are in different vector spaces --
-    // retrieval would return confident nonsense, so refuse rather than guess
-    if(VEC_DIM&&ej.vec.length!==VEC_DIM)
-      throw new Error('the question embedded to '+ej.vec.length+' dimensions but the index is '+VEC_DIM+'-dimensional — rebuild the index (Semantic Index workflow) so both use the same model');
-    // stage 1: broad recall by similarity
-    const cands=retrieve(ej.vec,ASK_RECALL);
+    // Stage 1: broad recall. By similarity when the question can be embedded;
+    // otherwise -- no OpenAI credit, a missing key, a width mismatch (query and
+    // index in different vector spaces, which would return confident
+    // nonsense) -- by keyword over every paper's title and abstract. Ask keeps
+    // working either way, and the answer says which it used.
+    let qv=null;
+    try{
+      const er=await fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({mode:'embed',q:rq,model:VEC_MODEL,dim:VEC_DIM})});
+      const ej=await er.json();
+      if(!er.ok)throw new Error(ej.error||'embed failed');
+      if(VEC_DIM&&ej.vec.length!==VEC_DIM)
+        throw new Error('the question embedded to '+ej.vec.length+' dimensions but the index is '+VEC_DIM);
+      qv=ej.vec;
+    }catch(e){
+      console.warn('[ask] no embedding, using keyword search:',(e&&e.message)||e);
+    }
+    const cands=qv?retrieve(qv,ASK_RECALL):await lexRetrieve(rq,ASK_RECALL);
+    turn.lexical=!qv;
+    if(!cands.length&&!carried.length)
+      throw new Error(qv?'nothing retrieved':'keyword search found nothing for these words, and the semantic search is unavailable (no embedding) -- try other terms');
     // stage 2: re-order by question-relevance BLENDED with the archive's own
     // scores -- free, instant, and it reuses work the pipeline already did
     const terms=qTerms(rq);
@@ -3057,7 +3108,8 @@ function renderAsk(notice){
     else body='<div class="answer">'+md(t.answer,ti)+'</div>'
       +quoteBadge(t.quotes)
       +councilBlock(t,ti)
-      +(t.model?'<div class="bywhom">answered by '+esc(t.model)+'</div>':'')
+      +(t.model?'<div class="bywhom">answered by '+esc(t.model)
+        +(t.lexical?' · papers found by keyword search (no embedding available)':'')+'</div>':'')
       +(t.answer?`<div class="dlrow"><button class="dlbtn" data-dl="${ti}" data-fmt="md" title="Save this answer and its numbered sources as a Markdown file">Download .md</button><button class="dlbtn" data-dl="${ti}" data-fmt="doc" title="Save as a document that opens in Word or Google Docs">Download .doc</button></div>`:'');
     const src=(t.sources&&t.state==='done')?'<div class="srch">Sources</div>'+t.sources.map((p,i)=>
       `<div class="src" id="src-${ti}-${i+1}"><span class="sn">${i+1}</span>

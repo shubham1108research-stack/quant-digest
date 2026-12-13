@@ -179,6 +179,11 @@ def build(args):
             df.update(counts.keys())
     prog.done()
 
+    return _write(uids, doclen, tf_by_doc, df, args, "bm25")
+
+
+def _write(uids, doclen, tf_by_doc, df, args, stem):
+    """Postings -> docs/<stem>.bin + .json, in the QBM1 format above."""
     ndocs = len(uids)
     if not ndocs:
         raise SystemExit("[bm25] no document produced any tokens")
@@ -220,14 +225,56 @@ def build(args):
             + struct.pack("<%dH" % ndocs, *[min(65535, x) for x in doclen]))
     out = pathlib.Path(getattr(args, "out", None) or DOCS)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "bm25.bin").write_bytes(head + body)
-    (out / "bm25.json").write_text(json.dumps({
+    (out / f"{stem}.bin").write_bytes(head + body)
+    (out / f"{stem}.json").write_text(json.dumps({
         "n": ndocs, "nterms": len(keep), "avgdl": round(avgdl, 2),
         "postings": nrec, "uids": uids}), encoding="utf-8")
     total = len(head) + len(body)
-    log(f"[bm25] wrote {out}/bm25.bin -- {nrec:,} postings, {total/1e6:.2f} MB "
+    log(f"[bm25] wrote {out}/{stem}.bin -- {nrec:,} postings, {total/1e6:.2f} MB "
         f"({total/max(nrec,1):.1f} b/posting), avgdl {avgdl:,.0f}")
     return 0
+
+
+def build_meta(args):
+    """A SECOND lexical index, over every published paper's title, abstract
+    and summary -> docs/bm25m.bin. Same format and tokeniser as bm25.bin.
+
+    bm25.bin covers only the ~2,500 papers with parsed full text. This covers
+    all of them, and it is what search falls back to when there is no
+    embedding (OpenAI out of credit): the /mcp connector's search_papers
+    uses it always, and the portal's Ask uses it when the embed call fails.
+    The title is counted twice so a term in the title outranks the same term
+    deep in an abstract. Built from state.db, which prepare_deploy has.
+    """
+    import store                                        # noqa: E402
+    arch = DOCS / "archive.json"
+    if not arch.exists():
+        raise SystemExit("[bm25m] docs/archive.json is missing; run portal.build first")
+    want = {x.get("uid"): x for x in json.loads(arch.read_text(encoding="utf-8")) if x.get("uid")}
+    con = store.connect()
+    uids, doclen, tf_by_doc = [], [], []
+    df = collections.Counter()
+    for uid, title, meta in con.execute("SELECT uid, title, meta FROM items"):
+        x = want.get(uid)
+        if x is None:
+            continue
+        try:
+            m = json.loads(meta or "{}")
+        except ValueError:
+            m = {}
+        text = " ".join([title or "", title or "", m.get("abstract") or "",
+                         x.get("summary") or "", x.get("topic") or ""])
+        toks = tokenise(text)
+        if not toks:
+            continue
+        counts = collections.Counter(toks)
+        uids.append(uid)
+        doclen.append(len(toks))
+        tf_by_doc.append(counts)
+        df.update(counts.keys())
+    con.close()
+    log(f"[bm25m] {len(uids):,} of {len(want):,} published papers indexed")
+    return _write(uids, doclen, tf_by_doc, df, args, "bm25m")
 
 
 # -------------------------------------------------------------------- read
@@ -237,10 +284,10 @@ class Bm25:
     K1 = 1.2
     B = 0.75
 
-    def __init__(self, docs=DOCS):
+    def __init__(self, docs=DOCS, stem="bm25"):
         docs = pathlib.Path(docs)
-        raw = (docs / "bm25.bin").read_bytes()
-        meta = json.loads((docs / "bm25.json").read_text(encoding="utf-8"))
+        raw = (docs / f"{stem}.bin").read_bytes()
+        meta = json.loads((docs / f"{stem}.json").read_text(encoding="utf-8"))
         if raw[:4] != b"QBM1":
             raise SystemExit("[bm25] docs/bm25.bin has the wrong magic")
         ndocs, nterms, avgdl, width = struct.unpack_from("<IIfB3x", raw, 4)
@@ -317,11 +364,19 @@ def main():
     b.add_argument("--df-max-frac", type=float, default=DF_MAX_FRAC,
                    help="drop terms appearing in more than this fraction of docs")
     b.add_argument("--out", default=str(DOCS), help="directory to write into")
+    m = sub.add_parser("build-meta")
+    m.add_argument("--df-max-frac", type=float, default=0.25,
+                   help="drop terms appearing in more than this fraction of docs")
+    m.add_argument("--out", default=str(DOCS), help="directory to write into")
     q = sub.add_parser("query")
     q.add_argument("text")
     q.add_argument("--limit", type=int, default=15)
     args = ap.parse_args()
-    return build(args) if args.action == "build" else query(args)
+    if args.action == "build":
+        return build(args)
+    if args.action == "build-meta":
+        return build_meta(args)
+    return query(args)
 
 
 if __name__ == "__main__":
