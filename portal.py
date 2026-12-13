@@ -584,6 +584,20 @@ table.cot td.p{width:26%}
 .askmode button:hover:not(.on){color:var(--accent)}
 .askmode button.on{background:var(--ink);color:var(--panel)}
 .askbox button.askclaude{background:var(--panel);color:var(--accent);border:1px solid var(--line)}
+.councils{margin:14px 0}
+.cnote,.cmore{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:8px 0;padding:10px 14px}
+.cnote summary,.cmore summary{cursor:pointer;font-family:var(--sans);font-size:13px;font-weight:600}
+.cmore .cnote{margin:8px 0 0}
+.ctag{font-size:10.5px;letter-spacing:.06em;color:var(--accent);border:1px solid var(--line);border-radius:4px;padding:1px 5px;margin-right:4px}
+.cdate{font-weight:400;color:var(--faint);margin-left:6px;font-size:11.5px}
+.cbody{margin-top:10px}
+.ctext{white-space:pre-wrap;font-size:15px;line-height:1.55}
+.crole{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.crole summary{cursor:pointer;font-family:var(--sans);font-size:12.5px;font-weight:600;color:var(--muted)}
+.creb{margin-top:8px;padding-left:10px;border-left:2px solid var(--line)}
+.creb b{font-family:var(--sans);font-size:11px;color:var(--muted)}
+.cfoot{margin-top:10px;font-family:var(--sans);font-size:11.5px;color:var(--faint)}
+.cdel{font:inherit;color:var(--faint);background:none;border:0;cursor:pointer;text-decoration:underline;padding:0}
 .bwrap{max-width:none;padding:22px 20px 60px}
 .bhead{font-family:var(--sans);font-size:12px;color:var(--muted);margin:0 0 12px;line-height:1.55}
 .bform{display:flex;gap:8px;margin:0 0 6px}
@@ -2850,9 +2864,63 @@ const CLAUDE_COMMON=[
   'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.'];
 const CLAUDE_TASK={
   analyse:'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
-  council:'Task: run a council on the question below. Argue it from three named perspectives, each grounded in papers from the archive: the Proponent, the Empirical Skeptic (data snooping, decay after publication, sample periods) and the Practitioner (costs, capacity, implementation). Then reconcile them into a verdict, with your confidence and the evidence that would change it.',
+  council:'Task: run a research council on the question below with five roles. Round 1, each role states its own view independently, with its own archive searches and cited papers, before reading any other: the Lead Researcher (frames the question, strongest evidence-based case), the Economist (mechanism, risk premium or behavioural story, regime dependence), the Statistician (data snooping, sample length, look-ahead, out-of-sample and post-publication decay) and the Trader (costs, capacity, turnover, crowding, drawdowns, fit with trend and carry). Round 2, each of those four rebuts the others in a short paragraph. Then the Moderator checks the disputed claims in the archive and gives a verdict with confidence, the rulings on each disagreement, open questions and next steps.',
   build:'Task: write a research note for building what is described below, as a downloadable Markdown document: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.',
   litreview:'Task: a literature review of the topic below, from the archive. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'};
+// /council in Claude Code: five subagents with separate contexts (see
+// .claude/commands/council.md). The page cannot start a Claude Code session,
+// so it copies the command, tagged with this tab's id so the saved result
+// (connector tool save_council, stored in private KV) lands back in this tab.
+function runCouncilInCode(q){
+  q=String(q||'').trim();
+  if(!q){toast('Type a question first.');return;}
+  const cmd='/council [thread:'+CHAT_ID+'] '+q;
+  try{navigator.clipboard.writeText(cmd).catch(()=>{});}catch(e){}
+  window.open('https://claude.ai/code','_blank','noopener');
+  toast('Copied /council \u2014 paste it into a Claude Code session on the quant-digest repo. The verdict appears here when it finishes.');
+}
+let COUNCIL_IDX=null;const COUNCIL_FULL={};
+function loadCouncilIdx(force){
+  if(COUNCIL_IDX&&!force)return;
+  COUNCIL_IDX=COUNCIL_IDX||[];
+  fetch('/api/council').then(r=>r.ok?r.json():{notes:[]}).then(j=>{
+    COUNCIL_IDX=j.notes||[];
+    if(VIEW==='ask'&&askMode()==='council')renderAsk();
+  }).catch(()=>{});
+}
+function councilNoteBody(n){
+  const sp=(n.specialists||[]).map(x=>`<details class="crole"><summary>${esc(x.role)}</summary>
+    <div class="ctext">${esc(x.answer)}</div>${x.rebuttal?`<div class="creb"><b>Rebuttal</b><div class="ctext">${esc(x.rebuttal)}</div></div>`:''}</details>`).join('');
+  return `<div class="ctext">${esc(n.verdict)}</div>${sp}
+    <div class="cfoot">${(n.cited_uids||[]).length} papers cited \u00b7 <button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
+}
+function councilCard(n){
+  const d=String(n.at||'').slice(0,16).replace('T',' ');
+  return `<details class="cnote" data-cid="${esc(n.id)}"><summary><span class="ctag">/council</span> ${esc(n.question)} <span class="cdate">${esc(d)}</span></summary>
+    <div class="cbody">${COUNCIL_FULL[n.id]?councilNoteBody(COUNCIL_FULL[n.id]):'Loading\u2026'}</div></details>`;
+}
+function savedCouncilsBlock(){
+  if(askMode()!=='council')return '';
+  loadCouncilIdx();
+  const mine=COUNCIL_IDX.filter(n=>n.thread_id===CHAT_ID);
+  const rest=COUNCIL_IDX.filter(n=>n.thread_id!==CHAT_ID);
+  if(!mine.length&&!rest.length)return '';
+  return `<div class="councils">${mine.map(councilCard).join('')}
+    ${rest.length?`<details class="cmore"><summary>Saved councils from Claude Code (${rest.length})</summary>${rest.map(councilCard).join('')}</details>`:''}</div>`;
+}
+function wireCouncilNotes(){
+  document.querySelectorAll('.cnote').forEach(d=>d.ontoggle=()=>{
+    const id=d.dataset.cid;
+    if(!d.open||COUNCIL_FULL[id])return;
+    fetch('/api/council?id='+encodeURIComponent(id)).then(r=>r.ok?r.json():Promise.reject(r.status)).then(n=>{
+      COUNCIL_FULL[id]=n;d.querySelector('.cbody').innerHTML=councilNoteBody(n);wireCouncilNotes();
+    }).catch(e=>{d.querySelector('.cbody').textContent='Could not load this council ('+e+').';});
+  });
+  document.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=()=>{
+    if(!confirm('Delete this saved council?'))return;
+    fetch('/api/council?id='+encodeURIComponent(b.dataset.cdel),{method:'DELETE'}).then(()=>loadCouncilIdx(true));
+  });
+}
 function openInClaude(q){
   q=String(q||'').trim();
   if(!q){toast('Type a question first.');return;}
@@ -3368,7 +3436,7 @@ function renderAsk(notice){
   }).join('');
   const follow=turns.length?' \u00b7 follow-ups keep the thread':'';
   $('view').innerHTML=`<div class="dateline">Ask the archive <span class="n">\u00b7 ${VEC_UIDS?VEC_UIDS.length.toLocaleString():'\u2014'} papers indexed \u00b7 searched in your browser, ranked by similarity + your own paper scores + keyword fit; top ${ASK_DEEP} read in full and the next ${ASK_SCAN-ASK_DEEP} screened${follow}</span></div>
-    ${bar}${note}${chips}${thread}
+    ${bar}${note}${chips}${thread}${savedCouncilsBlock()}
     <div class="askmode">
       <button data-mode2="analyse" class="${askMode()==='analyse'?'on':''}"
         title="Read the evidence and give a view">Analyse</button>
@@ -3391,11 +3459,14 @@ function renderAsk(notice){
                        :'Ask anything about the archive \u2014 e.g. what does the evidence say about trend decay?')
     }"></textarea>
       <button id="asksend" ${asking?'disabled':''}>${asking?'\u2026':(askMode()==='litreview'?'Open in Claude':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
-      ${askMode()==='litreview'?'':'<button id="askclaude" class="askclaude" title="Run this in claude.ai instead, through your Quant Digest connector \u2014 no API cost">Open in Claude</button>'}</div>
+      ${askMode()==='litreview'?'':'<button id="askclaude" class="askclaude" title="Run this in claude.ai instead, through your Quant Digest connector \u2014 no API cost">Open in Claude</button>'}
+      ${askMode()==='council'?'<button id="askcouncil" class="askclaude" title="Five independent subagents in Claude Code \u2014 copies /council with this question; the result comes back here">Run /council</button>':''}</div>
     ${askMode()==='litreview'?'<div class="outtog">Runs in claude.ai on your plan: it searches this archive through your Quant Digest connector. The answer stays in claude.ai.</div>':''}
     ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
   const oc=$('askclaude');if(oc)oc.onclick=()=>{const el=$('askq');openInClaude(el.value);};
+  const occ=$('askcouncil');if(occ)occ.onclick=()=>{const el=$('askq');runCouncilInCode(el.value);};
+  wireCouncilNotes();
   document.querySelectorAll('[data-mode2]').forEach(b=>b.onclick=()=>setAskMode(b.dataset.mode2));
   const ta=$('askq');
   if(ta){ta.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();askSubmit();}};ta.focus();}

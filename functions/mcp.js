@@ -1,5 +1,8 @@
-// /mcp -- a read-only MCP server over the archive (Streamable HTTP transport,
+// /mcp -- an MCP server over the archive (Streamable HTTP transport,
 // stateless, JSON responses; no server-initiated stream, so GET is 405).
+// Read-only over papers and scores. The one write, save_council, only ADDS a
+// note to the private KV store (functions/_lib/council.js); it can never
+// change a paper, a score or state.db.
 //
 // Lets the owner's own Claude (claude.ai custom connector, or Claude Code)
 // search and read the archive with their plan, so Ask / Council / Build style
@@ -14,6 +17,7 @@
 // related_papers uses the vectors already stored in vec.bin.
 import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
 import { abstractOf, loadArchive, passages, queued, record, related, search, summaries } from "./_lib/archive.js";
+import { saveCouncil } from "./_lib/council.js";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -26,7 +30,9 @@ const INSTRUCTIONS = "Quant Digest is a curated archive of ~23,000 quantitative-
   + "search_papers is KEYWORD search (title, abstract, summary and full text), not semantic: "
   + "for any real question run it several times with different phrasings, synonyms and the "
   + "field's own vocabulary (e.g. 'time-series momentum', 'trend following', 'CTA'), then use "
-  + "related_papers on the best hits to reach papers that share no words with the query.";
+  + "related_papers on the best hits to reach papers that share no words with the query. "
+  + "save_council stores a finished /council run (question, each role's answer, the verdict) "
+  + "privately so it shows on the site; call it once, at the end of a council.";
 
 const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
@@ -83,6 +89,23 @@ const TOOLS = [
     }, required: ["uid"], additionalProperties: false },
     annotations: RO,
   },
+  {
+    name: "save_council",
+    title: "Save a council run",
+    description: "Store a finished council (the /council command in Claude Code) privately so "
+      + "the site's Council tab shows it. Adds a note; never edits papers or scores. Call once "
+      + "at the end, with every role's answer and the moderator's verdict.",
+    inputSchema: { type: "object", properties: {
+      question: { type: "string", description: "The question the council answered." },
+      thread_id: { type: "string", description: "The site tab id, if /council was given [thread:ID]." },
+      specialists: { type: "array", minItems: 1, maxItems: 6, items: { type: "object", properties: {
+        role: { type: "string" }, answer: { type: "string" }, rebuttal: { type: "string" },
+      }, required: ["role", "answer"], additionalProperties: false } },
+      verdict: { type: "string", description: "The moderator's verdict, open questions and next steps." },
+      cited_uids: { type: "array", maxItems: 150, items: { type: "string" } },
+    }, required: ["question", "specialists", "verdict"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ];
 
 const clampInt = (v, lo, hi, d) => {
@@ -102,6 +125,8 @@ function filterOf(a) {
 }
 
 async function callTool(name, a, env, origin) {
+  // the write needs no archive, and must not fail because one is mid-deploy
+  if (name === "save_council") return saveCouncil(env, a);
   const D = await loadArchive(env, origin);
   if (name === "search_papers") {
     const q = String(a.query || "").trim().slice(0, 500);

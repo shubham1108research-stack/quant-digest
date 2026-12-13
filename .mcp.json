@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "quant-digest": {
+      "type": "http",
+      "url": "https://quant-digest-e62.pages.dev/mcp"
+    }
+  }
+}
