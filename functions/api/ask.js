@@ -38,7 +38,13 @@ const OPENAI_URL = "https://api.openai.com/v1/chat/completions";
 const OPENAI_ASK_MODEL = "gpt-5.5";         // must match config.OPENAI_ASK_MODEL
 const OPENAI_BULK_MODEL = "gpt-5.4-mini";   // must match config.OPENAI_BULK_MODEL
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const OPENROUTER_MODEL = "deepseek/deepseek-v3.2";  // must match config.OPENROUTER_MODEL
+// Free models only: the OpenRouter account has no credit, so the paid
+// deepseek/deepseek-v3.2 answered every fallback with a 402. Ids checked
+// against GET /api/v1/models on 2026-12-13. The first must match
+// config.OPENROUTER_MODEL; the rest are tried in order when one is rate
+// limited (free tiers cap at roughly 50 requests a day without credit).
+const OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free";  // must match config.OPENROUTER_MODEL
+const OPENROUTER_MODELS = [OPENROUTER_MODEL, "google/gemma-4-31b-it:free"];
 // Paid tier, used only if ANTHROPIC_API_KEY is set. Switch to "claude-sonnet-5"
 // for ~2.5x lower cost per question at close to the same synthesis quality.
 const CLAUDE_MODEL = "claude-opus-4-8";
@@ -672,7 +678,7 @@ async function scan(question, papers, env) {
     attempts.push([OPENAI_URL, env.OPENAI_API_KEY, OPENAI_BULK_MODEL]);
   }
   if (env.OPENROUTER_API_KEY) {
-    attempts.push([OPENROUTER_URL, env.OPENROUTER_API_KEY, OPENROUTER_MODEL]);
+    for (const m of OPENROUTER_MODELS) attempts.push([OPENROUTER_URL, env.OPENROUTER_API_KEY, m]);
   }
   for (const [url, key, model] of attempts) {
     try {
@@ -751,7 +757,7 @@ async function answer(question, ctx, env, history, shape, rotate) {
     tries.push([OPENAI_URL, env.OPENAI_API_KEY, OPENAI_ASK_MODEL]);
   }
   if (env.OPENROUTER_API_KEY) {
-    tries.push([OPENROUTER_URL, env.OPENROUTER_API_KEY, OPENROUTER_MODEL]);
+    for (const m of OPENROUTER_MODELS) tries.push([OPENROUTER_URL, env.OPENROUTER_API_KEY, m]);
   }
   if (!tries.length) throw new Error("no chat provider key configured");
   // Rotate which provider leads, so the council's roles are answered by
@@ -901,6 +907,17 @@ async function outside(q, env) {
 // fires the repo's ingest workflow and the pipeline does the actual work --
 // same resolver, same scorer, same dedup as every other paper. The token is a
 // Pages secret and the route sits behind Cloudflare Access.
+// "github 401: Bad credentials" tells nobody what to do. The token is a
+// Pages secret, so name the secret and the fix.
+function githubError(status, text) {
+  const why = status === 401
+    ? "GH_TOKEN was rejected (expired or revoked). Create a new fine-grained token with Actions: read and write on the repo and set it as GH_TOKEN in Cloudflare Pages > quant-digest > Settings > Variables and Secrets"
+    : (status === 403 || status === 404)
+    ? "GH_TOKEN cannot dispatch workflows on this repo. It needs Actions: read and write permission"
+    : "GitHub refused the dispatch";
+  return why + " (github " + status + ": " + String(text || "").slice(0, 160) + ")";
+}
+
 async function ingest(ids, env) {
   if (!env.GH_TOKEN) throw new Error("GH_TOKEN is not set on this Pages project");
   const repo = env.GH_REPO || "shubham1108research-stack/quant-digest";
@@ -916,7 +933,7 @@ async function ingest(ids, env) {
                  "user-agent": "quant-digest-portal",
                  "content-type": "application/json" },
       body: JSON.stringify({ ref: "master", inputs: { ids: clean.join(",") } }) });
-  if (!r.ok) throw new Error("github " + r.status + ": " + (await r.text()).slice(0, 200));
+  if (!r.ok) throw new Error(githubError(r.status, await r.text()));
   return clean;
 }
 
@@ -961,7 +978,7 @@ async function ingestFt(body, env) {
         title: String(body.title || "").slice(0, 300),
         passages: payload,
       } }) });
-  if (!r.ok) throw new Error("github " + r.status + ": " + (await r.text()).slice(0, 200));
+  if (!r.ok) throw new Error(githubError(r.status, await r.text()));
   return { uid: uid, passages: passages.length, bytes: payload.length };
 }
 
