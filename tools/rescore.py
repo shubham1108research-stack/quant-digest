@@ -68,6 +68,10 @@ def main():
     ap.add_argument("--clear-stamps", action="store_true",
                     help="drop every scored_chars stamp first, so --force sees "
                          "the whole archive as outstanding again")
+    ap.add_argument("--newest-first", action="store_true",
+                    help="within each group, take the most recently seen "
+                         "papers first, so a --limit run reaches the latest "
+                         "digest's misses before the older backlog")
     args = ap.parse_args()
 
     con = store.connect()
@@ -98,7 +102,8 @@ def main():
         con.commit()
         log(f"[rescore] cleared {cleared} scored_chars stamps")
     todo, need_score, need_sleeve = [], 0, 0
-    for uid, title, meta in con.execute("SELECT uid, title, meta FROM items"):
+    for uid, title, meta, first_seen in con.execute(
+            "SELECT uid, title, meta, first_seen FROM items"):
         try:
             d = json.loads(meta)
         except Exception:                                   # noqa: BLE001
@@ -134,6 +139,7 @@ def main():
         item = dict(d)
         item["uid"] = uid
         item["title"] = title or d.get("title", "")
+        item["_first_seen"] = first_seen or ""     # sort key only; never written
         item["_had_summary"] = bool((d.get("summary") or "").strip())
         item["_old_topic"] = d.get("topic", "")
         todo.append(item)
@@ -143,10 +149,17 @@ def main():
         + (f"; --force: re-scoring papers that already have scores, "
            f"abstract cap now {config.ABSTRACT_CHARS} chars" if args.force else ""))
     # unscored first: they are missing everything, not just a label
+    if args.newest_first:
+        # stable sort: newest first, then the unscored-first sort below keeps
+        # that order inside each group
+        todo.sort(key=lambda it: it["_first_seen"], reverse=True)
     todo.sort(key=lambda it: it.get("rank_score") is not None)
     if args.limit:
         todo = todo[:args.limit]
         log(f"[rescore] limited to {len(todo)}")
+    seen = collections.Counter(it["_first_seen"] for it in todo)
+    log(f"[rescore] first_seen of the selected papers (newest 10 dates): "
+        f"{dict(sorted(seen.items(), reverse=True)[:10])}")
     if not todo:
         return
     if not llm.have_key():
