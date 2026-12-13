@@ -271,9 +271,17 @@ def main() -> None:
     if key:
         DIM = _probe(key)
     else:
-        row = con.execute("SELECT dim FROM embeddings WHERE model=? LIMIT 1",
-                          (MODEL,)).fetchone()
-        DIM = row[0] if row else WANT_DIM
+        # No key (a preview deploy runs keyless on purpose): ship the cache of
+        # whichever model holds the most vectors, rather than the provider
+        # list's default, which may have none and would refuse to build.
+        global MODEL
+        row = con.execute("SELECT model, dim FROM embeddings GROUP BY model, dim "
+                          "ORDER BY COUNT(*) DESC LIMIT 1").fetchone()
+        if row:
+            MODEL, DIM = row[0], row[1]
+            log(f"[embed] no key: building from the {MODEL} cache only")
+        else:
+            DIM = WANT_DIM
 
     if rebuild:
         con.execute("DELETE FROM embeddings WHERE model=? AND dim=?", (MODEL, DIM))
