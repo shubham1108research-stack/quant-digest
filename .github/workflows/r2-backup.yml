@@ -1,9 +1,17 @@
-name: R2 state.db Backup (read-only)
+name: R2 state.db Backup (private, inside R2)
 
-# Downloads state.db and state.db.prev from R2 and keeps them as a dated run
-# artifact. READ ONLY: get_object / head_object only -- nothing in the bucket
-# is written, copied or deleted. Run it before anything that pushes state.db,
-# since every push rotates the old live copy into .prev and drops the old .prev.
+# Copies state.db and state.db.prev to backups/<stamp>/ INSIDE the private R2
+# bucket, then checks the copies' size and that they open as SQLite. Nothing
+# leaves the bucket.
+#
+# It used to download both files and attach them as a run ARTIFACT. This
+# repository is public, so any signed-in GitHub user could download the whole
+# database for 90 days. Never attach state.db (or anything derived from it)
+# to a run.
+#
+# Run it before anything that pushes state.db: every push rotates the old
+# live copy into .prev and drops the old .prev. Restore with
+# tools/dbsync.py, or by copying backups/<stamp>/state.db back to state.db.
 
 on:
   workflow_dispatch: {}
@@ -19,16 +27,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install boto3
-      - name: Download state.db and state.db.prev
+      - name: Copy state.db and state.db.prev inside R2
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
-          mkdir -p backup
           python - <<'PY'
-          import os, hashlib, boto3
+          import datetime, os, sqlite3, tempfile, boto3
           from botocore.config import Config
           b = os.environ["R2_BUCKET"]
           cli = boto3.client("s3",
@@ -36,22 +43,18 @@ jobs:
               aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
               aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
               region_name="auto", config=Config(retries={"max_attempts": 5}))
-          with open("backup/MANIFEST.txt", "w") as man:
-              for key in ("state.db", "state.db.prev"):
-                  head = cli.head_object(Bucket=b, Key=key)
-                  out = f"backup/{key}"
-                  cli.download_file(b, key, out)
-                  size = os.path.getsize(out)
-                  assert size == head["ContentLength"], (key, size, head["ContentLength"])
-                  sha = hashlib.sha256(open(out, "rb").read()).hexdigest()
-                  line = f"{key}\t{size}\tlast_modified={head['LastModified'].isoformat()}\tsha256={sha}"
-                  print(line); man.write(line + "\n")
+          stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%MZ")
+          for key in ("state.db", "state.db.prev"):
+              src = cli.head_object(Bucket=b, Key=key)
+              dst = f"backups/{stamp}/{key}"
+              cli.copy({"Bucket": b, "Key": key}, b, dst)          # server-side copy
+              got = cli.head_object(Bucket=b, Key=dst)
+              assert got["ContentLength"] == src["ContentLength"], (key, got["ContentLength"], src["ContentLength"])
+              # integrity check on the runner's temp disk; never uploaded anywhere
+              with tempfile.TemporaryDirectory() as d:
+                  f = os.path.join(d, "check.db")
+                  cli.download_file(b, dst, f)
+                  ok = sqlite3.connect(f).execute("pragma quick_check").fetchone()[0]
+              print(f"{dst}\t{got['ContentLength']} bytes\tsource last_modified={src['LastModified'].isoformat()}\tquick_check={ok}")
+              assert ok == "ok", (dst, ok)
           PY
-          python -c "import sqlite3;[print(f, sqlite3.connect(f'backup/{f}').execute('pragma quick_check').fetchone()[0]) for f in ('state.db','state.db.prev')]"
-          echo "STAMP=$(date -u +%Y%m%dT%H%MZ)" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: r2-state-db-backup-${{ env.STAMP }}
-          path: backup/
-          retention-days: 90
-          compression-level: 6
