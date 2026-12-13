@@ -662,6 +662,11 @@ _PROVIDERS = [("openai", _rank_openai), ("openrouter", _rank_openrouter)]
 # CONSENSUS_MAX_ITEMS is what bounds the bill now.
 _VOTE_PROVIDERS = list(_PROVIDERS)
 
+# How many times rank() re-asks a provider for the papers its reply skipped,
+# before passing them to the next provider. Each retry costs a call on only the
+# skipped papers; a retry that scores nothing ends the retries.
+_RETRY_SKIPPED = 2
+
 
 _KEY_ENVS = ("OPENAI_API_KEY", "OPENROUTER_API_KEY")
 
@@ -811,18 +816,50 @@ def rank(items: list[dict], log, max_batches: int | None = None,
                 continue
             with lock:
                 used.add(name)
-            for local_i, sc in res.items():            # sub-index -> batch index
-                if 0 <= local_i < len(missing):
-                    # WHO JUDGED THIS. The free tiers were pulled because a 22B
-                    # model's verdict was indistinguishable downstream from a
-                    # frontier one's -- nothing on the item recorded which had
-                    # answered. Removing the providers treated the symptom; the
-                    # archive still could not say who scored what. Now it can,
-                    # and "OpenAI is primary" becomes checkable instead of
-                    # believed.
-                    sc["_scored_by"] = name
-                    scores[missing[local_i]] = sc
+            _merge(name, missing, res, scores)
+            # A reply that SKIPS papers is not a failure, so the chain used to
+            # hand the skipped ones to the next provider -- and with that one
+            # out of credit they were paid for and never scored (260 of 1,460
+            # in one rescore). Ask the provider that just answered for the
+            # skipped papers alone, a bounded number of times, before moving
+            # on. Stop early when a retry scores nothing: it will not improve.
+            for attempt in range(_RETRY_SKIPPED):
+                left = [i for i in range(len(batch)) if i not in scores]
+                if not left:
+                    break
+                try:
+                    res2 = fn([batch[i] for i in left], log)
+                except Exception as e:                 # noqa: BLE001
+                    log(f"[llm] {name} retry of {len(left)} skipped failed "
+                        f"({_err(e)}); passing them on")
+                    break
+                got = _merge(name, left, res2 or {}, scores)
+                log(f"[llm] {name} retry {attempt + 1}: {got}/{len(left)} "
+                    "skipped papers scored")
+                if not got:
+                    break
+            left = len(batch) - len(scores)
+            if left:
+                log(f"[llm] {name} left {left} of {len(batch)} unscored "
+                    "after retries; passing them on")
         return batch, scores
+
+    def _merge(name, idx, res, scores):
+        """Map a provider's sub-batch scores back onto batch indices."""
+        n = 0
+        for local_i, sc in res.items():                # sub-index -> batch index
+            if 0 <= local_i < len(idx) and idx[local_i] not in scores:
+                # WHO JUDGED THIS. The free tiers were pulled because a 22B
+                # model's verdict was indistinguishable downstream from a
+                # frontier one's -- nothing on the item recorded which had
+                # answered. Removing the providers treated the symptom; the
+                # archive still could not say who scored what. Now it can,
+                # and "OpenAI is primary" becomes checkable instead of
+                # believed.
+                sc["_scored_by"] = name
+                scores[idx[local_i]] = sc
+                n += 1
+        return n
 
     # Parallel, because this is OUTPUT-BOUND and was serial. A batch of 40 asks
     # the model for ~7,000 tokens of JSON -- four rubric axes with justifications,
