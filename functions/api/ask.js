@@ -493,7 +493,7 @@ function systemFor(shape) {
 // why the existing index sits at 1024 dims and vec.bin is ~9 MB that every
 // visitor downloads. tools/embed.py resolves the ACTUAL width from the
 // response rather than trusting the request, so an ignored parameter is
-// discovered rather than assumed.
+// discovered rather than assumed.
 // Exported for functions/_lib/archive.js (the /mcp connector), so both embed
 // a query exactly the same way.
 export async function embed(text, model, dim, env) {
@@ -1046,7 +1046,10 @@ export async function onRequestPost({ request, env }) {
       // position it is supposed to be attacking.
       const prior = String(body.prior || "").slice(0, 12000);
       const q = prior ? `${body.q}\n\n${prior}` : body.q;
-      const a = await answer(q, ctx, env, null, role, Number(body.rotate) || 0);
+      // body.history is the TAB's earlier exchanges (user questions and the
+      // answers given then), not this council's own steps, so replaying it
+      // does not make a challenger argue with itself.
+      const a = await answer(q, ctx, env, body.history, role, Number(body.rotate) || 0);
       return json({ answer: a.text, model: a.model, tried: a.tried });
     }
     if (body.mode === "outside") {

@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""The daily Claude scoring loop: queue out, scores back.
+
+GitHub collects papers but no longer pays an LLM to score them (digest.yml's
+scoring is off unless the repo variable DIGEST_LLM_SCORING is "on"). Instead:
+
+  1. digest.yml runs `export` and pushes the queue to the `claude-queue` branch.
+  2. A scheduled Claude routine (tools/CLAUDE_ROUTINE.md) reads the queue,
+     scores each paper against llm._SYSTEM -- the same rubric the API scorer
+     uses -- and pushes `claude_scores/q-*.json` to the `claude-scores` branch.
+  3. claude-import.yml validates those files, backs up state.db, imports them
+     through tools/rescore.py --import-scores (scored_by="claude", never
+     overwriting), and redeploys.
+
+The routine needs NO keys: the queue and the rubric are in the repo, and it
+never touches R2, OpenAI or state.db.
+
+WHAT THE QUEUE HOLDS. uid, title, source, authors, date, url and doi --
+NOT abstracts. This repository is public, and the abstracts are mostly
+publishers' text: committing them is publication, the reason docs/abs/ and
+docs/ft/ are gitignored. The routine fetches each abstract itself (the /mcp
+connector's get_paper if attached, else OpenAlex/arXiv by DOI or id).
+
+    python tools/claude_queue.py export [--out queue/pending.json] [--limit 400]
+    python tools/claude_queue.py rubric                 # print the scoring prompt
+    python tools/claude_queue.py expand LINES.txt OUT.json   # compact -> rubric JSON
+    python tools/claude_queue.py validate FILE.json [...]    # exit 1 on any problem
+"""
+
+import argparse
+import datetime
+import json
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import config  # noqa: E402
+
+# Compact line format used for the first 10,890 Claude scores, keyed by uid:
+#   uid|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+CAT = {"c": "core_fit", "a": "adjacent", "o": "off_topic"}
+NOV = {"t": "theory", "m": "method", "e": "empirical", "n": "none"}
+ANT = {"k": "matches_known", "a": "ambiguous", "n": "no_antecedent"}
+TOP = {"AP": "Asset Pricing & Factor Models", "PC": "Portfolio Construction & Optimization",
+       "MEB": "Market Efficiency & Behavioral", "DER": "Derivatives & Option Pricing",
+       "VOL": "Volatility Modeling", "FIC": "Fixed Income & Credit",
+       "MML": "Market Microstructure & Liquidity", "FPI": "Fund Performance & Institutional",
+       "ML": "Machine Learning in Finance", "FE": "Financial Econometrics",
+       "MM": "Macro & Monetary", "OTH": "Other"}
+LEVEL_AXES = ("relevance", "generality", "contribution", "testability", "desk_fit")
+MAX_RECORDS = 2000
+
+
+def export(out: pathlib.Path, limit: int) -> int:
+    import scoring
+    import store
+    con = store.connect()
+    rows = []
+    for uid, title, meta, first_seen in con.execute(
+            "SELECT uid, title, meta, first_seen FROM items"):
+        if not title or scoring.is_junk(title):
+            continue
+        try:
+            m = json.loads(meta or "{}")
+        except ValueError:
+            m = {}
+        if m.get("retired") or m.get("rank_score") is not None:
+            continue
+        rows.append((str(first_seen or ""), uid, title, m))
+    con.close()
+    rows.sort(key=lambda r: (r[0], r[1]), reverse=True)     # newest first
+    items = [{
+        "uid": uid, "title": title[:400],
+        "source": m.get("source") or "",
+        "authors": (m.get("authors") or "")[:200] if isinstance(m.get("authors"), str)
+                   else ", ".join(map(str, m.get("authors") or []))[:200],
+        "date": str(m.get("date") or "")[:10], "first_seen": fs[:10],
+        "url": m.get("url") or "", "doi": m.get("doi") or "",
+        "has_abstract": bool((m.get("abstract") or "").strip()),
+    } for fs, uid, title, m in rows[:limit or None]]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({
+        "generated": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "outstanding": len(rows), "n": len(items), "items": items,
+    }, ensure_ascii=False, indent=0), encoding="utf-8")
+    print(f"[queue] {len(rows)} unscored papers; wrote {len(items)} to {out}", flush=True)
+    return len(items)
+
+
+def expand(lines_path: pathlib.Path, out: pathlib.Path) -> int:
+    recs = []
+    for n, ln in enumerate(lines_path.read_text(encoding="utf-8").splitlines(), 1):
+        ln = ln.strip()
+        if not ln:
+            continue
+        parts = ln.split("|", 11)
+        if len(parts) != 12:
+            sys.exit(f"line {n}: expected 12 '|' fields, got {len(parts)}")
+        uid, rel, cat, gen, con, nov, tst, ant, sl, df, top, summ = parts
+        lv = lambda x: {"level": int(x), "why": ""}           # noqa: E731
+        try:
+            recs.append({
+                "i": len(recs), "uid": uid.strip(),
+                "relevance": lv(rel), "relevance_category": CAT[cat],
+                "generality": lv(gen),
+                "contribution": {"level": int(con), "why": "", "provisional": True},
+                "novelty_type": NOV[nov], "testability": lv(tst), "antecedent_match": ANT[ant],
+                "isolated_backtest_only": None, "no_costs_mentioned": None,
+                "extreme_claimed_sharpe": None, "weak_stat_support": None,
+                "sleeves": [s.strip() for s in sl.split(",") if s.strip()], "tags": [],
+                "desk_fit": lv(df), "topic": TOP[top], "summary": summ.strip()})
+        except (KeyError, ValueError) as e:
+            sys.exit(f"line {n}: bad code {e}")
+    out.write_text(json.dumps(recs, ensure_ascii=False), encoding="utf-8")
+    print(f"[expand] {len(recs)} records -> {out}")
+    return len(recs)
+
+
+def validate(paths) -> int:
+    """Strict: anything llm._parse would silently coerce is an error here, so a
+    routine that drifts from the rubric is caught at the door, not averaged in."""
+    import llm
+    problems = 0
+    for p in paths:
+        try:
+            arr = json.loads(pathlib.Path(p).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"{p}: unreadable JSON ({e})"); problems += 1; continue
+        if not isinstance(arr, list) or not arr or len(arr) > MAX_RECORDS:
+            print(f"{p}: must be a non-empty JSON array of at most {MAX_RECORDS}"); problems += 1; continue
+        bad, seen_i, seen_u = [], set(), set()
+        for k, o in enumerate(arr):
+            def err(msg):
+                bad.append(f"record {k} ({o.get('uid', '?') if isinstance(o, dict) else '?'}): {msg}")
+            if not isinstance(o, dict):
+                err("not an object"); continue
+            if not isinstance(o.get("i"), int) or o["i"] in seen_i:
+                err("'i' must be a unique integer")
+            seen_i.add(o.get("i"))
+            u = o.get("uid")
+            if not isinstance(u, str) or not u or u in seen_u:
+                err("'uid' must be a unique non-empty string")
+            seen_u.add(u)
+            for ax in LEVEL_AXES:
+                v = o.get(ax)
+                if not isinstance(v, dict) or v.get("level") not in (0, 1, 2, 3):
+                    err(f"{ax}.level must be 0-3")
+            if o.get("relevance_category") not in config.RELEVANCE_LR:
+                err("relevance_category")
+            if o.get("novelty_type") not in ("theory", "method", "empirical", "none"):
+                err("novelty_type")
+            if o.get("antecedent_match") not in config.NOVELTY_LR:
+                err("antecedent_match")
+            if o.get("topic") not in config.TOPICS:
+                err(f"topic {o.get('topic')!r} not in config.TOPICS")
+            sl = o.get("sleeves")
+            if not isinstance(sl, list) or not sl or any(s not in config.SLEEVES for s in sl):
+                err(f"sleeves {sl!r} must be keys of config.SLEEVES")
+            s = o.get("summary")
+            if not isinstance(s, str) or not s.strip() or len(s) > 400:
+                err("summary must be 1-400 characters")
+        parsed = llm._parse(json.dumps(arr))
+        if len(parsed) != len(arr):
+            bad.append(f"llm._parse accepted {len(parsed)} of {len(arr)} records")
+        for b in bad[:20]:
+            print(f"{p}: {b}")
+        if bad:
+            problems += 1
+        else:
+            print(f"{p}: OK, {len(arr)} records")
+    return problems
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("export")
+    e.add_argument("--out", default="queue/pending.json")
+    e.add_argument("--limit", type=int, default=400)
+    sub.add_parser("rubric")
+    x = sub.add_parser("expand")
+    x.add_argument("lines"); x.add_argument("out")
+    v = sub.add_parser("validate")
+    v.add_argument("files", nargs="+")
+    a = ap.parse_args()
+    if a.cmd == "export":
+        export(pathlib.Path(a.out), a.limit)
+    elif a.cmd == "rubric":
+        import llm
+        sys.stdout.reconfigure(encoding="utf-8")
+        print(llm._SYSTEM)
+    elif a.cmd == "expand":
+        expand(pathlib.Path(a.lines), pathlib.Path(a.out))
+    else:
+        sys.exit(1 if validate(a.files) else 0)
+
+
+if __name__ == "__main__":
+    main()
