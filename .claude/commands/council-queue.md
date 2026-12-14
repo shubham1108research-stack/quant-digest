@@ -6,7 +6,7 @@ You are running unattended, on a schedule. Nobody is watching, so never stop to 
 
 1. **Check the connector.** Make sure the Quant Digest tools are available (`next_council_request`, `save_council`, `search_papers`, `get_paper`, `get_passages`, `related_papers`; full names start with `mcp__`). If they are not, stop and print: "quant-digest connector missing: set QD_ROUTINE_KEY and the setup script in this routine's environment (see the PR that added this file)."
 
-2. **Take requests.** Repeat until the queue is empty, you have handled 4 requests, or you have run 2 councils, whichever comes first:
+2. **Take requests.** Repeat until the queue is empty, you have handled 8 requests, or you have run 3 councils, whichever comes first. (The site starts this routine when a request is queued, and an hourly schedule catches anything left over, so the queue is often a single request.)
    1. Call `next_council_request`. If `request` is null, stop: the queue is empty.
    2. Let MODE = `request.mode` (treat a missing mode as `council`), THREAD_ID = `request.thread_id`, REQUEST_ID = `request.request_id`.
    3. If MODE is `council`: run the council on `request.question` exactly as `.claude/commands/council.md` says, steps 2 to 6, passing `mode: "council"` and REQUEST_ID to `save_council`.

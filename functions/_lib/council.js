@@ -134,6 +134,51 @@ async function finishRequest(env, rid, noteId) {
   await writeList(env, QUEUE, q);
 }
 
+// ---- fire on press ----------------------------------------------------------
+// Starts the routine through its API trigger (Claude Code cloud scheduled
+// tasks: POST .../v1/claude_code/routines/<trig_id>/fire with the task's own
+// token). The URL and token are Cloudflare secrets, ROUTINE_FIRE_URL and
+// ROUTINE_FIRE_TOKEN: never in the page or the repo. The token can only start
+// that one routine. Fires are capped at 30 an hour per routine, and a run
+// works through the queue until it is empty, so a press does not start a
+// second run while one is starting (FIRE_GAP_MS) or still working (a request
+// claimed in the last BUSY_MS). Anything left over goes to the hourly run.
+const FIRED = "council:fired_at";
+const FIRE_GAP_MS = 3 * 60 * 1000;
+const BUSY_MS = 45 * 60 * 1000;
+const FIRE_HOST = "api.anthropic.com";
+
+export async function fireRoutine(env, why) {
+  const url = String(env.ROUTINE_FIRE_URL || "").trim(), token = String(env.ROUTINE_FIRE_TOKEN || "").trim();
+  if (!url || !token) return { fired: false, reason: "not set up" };
+  let u;
+  try { u = new URL(url); } catch (e) { return { fired: false, reason: "bad ROUTINE_FIRE_URL" }; }
+  if (u.protocol !== "https:" || u.hostname !== FIRE_HOST || !/\/fire$/.test(u.pathname)) {
+    return { fired: false, reason: "ROUTINE_FIRE_URL must be the routine's https://" + FIRE_HOST + "/.../fire URL" };
+  }
+  const last = Number((await env.SAVED_PAPERS.get(FIRED)) || 0);
+  if (Date.now() - last < FIRE_GAP_MS) return { fired: false, reason: "already started", started: true };
+  const q = await readList(env, QUEUE);
+  if (q.some((x) => x.status === "running" && Date.now() - Date.parse(x.claimed_at || 0) < BUSY_MS)) {
+    return { fired: false, reason: "a run is already working through the queue", started: true };
+  }
+  await env.SAVED_PAPERS.put(FIRED, String(Date.now()));
+  try {
+    const r = await fetch(u.toString(), { method: "POST", headers: {
+      authorization: "Bearer " + token, "anthropic-version": "2026-10-21", "content-type": "application/json" },
+      body: JSON.stringify({ text: "Fired by the site: " + String(why || "a request was queued").slice(0, 200) }),
+      signal: AbortSignal.timeout(10000) });
+    // never echo the reply: it names the session, and errors could echo headers
+    if (r.ok) return { fired: true, started: true };
+    if (r.status !== 429) await env.SAVED_PAPERS.delete(FIRED);
+    return { fired: false, reason: r.status === 429 ? "routine start limit reached"
+      : r.status === 401 || r.status === 403 ? "the trigger token was refused" : "trigger returned " + r.status };
+  } catch (e) {
+    await env.SAVED_PAPERS.delete(FIRED);
+    return { fired: false, reason: "trigger unreachable" };
+  }
+}
+
 export async function dropRequest(env, rid) {
   const q = await readList(env, QUEUE);
   await writeList(env, QUEUE, q.filter((x) => x.id !== rid));

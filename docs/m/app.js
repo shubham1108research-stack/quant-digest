@@ -470,8 +470,9 @@
     q = String(q || '').trim();
     if (!q) { toast('Type a question first.'); return Promise.resolve(false); }
     if (el) el.disabled = true;
-    return api('/api/council', { json: { question: q, thread_id: THREAD, mode: mode } }).then(function () {
-      toast('Running in the background. The answer appears on the Ask tab; you can close the app.', 6000);
+    return api('/api/council', { json: { question: q, thread_id: THREAD, mode: mode } }).then(function (j) {
+      toast(j && j.started ? 'Started. Claude is working on it now; the answer appears on the Ask tab in a few minutes. You can close the app.'
+        : 'Queued (' + ((j && j.start_note) || 'not started') + '). The hourly run picks it up.', 7000);
       loadCouncil(true); return true;
     }).catch(function (e) { if (el) el.disabled = false; toast('Could not start it: ' + errMsg(e), 6000); return false; });
   }
@@ -492,7 +493,7 @@
       (ASK_MODE === 'litreview' ? 'A topic, e.g. time-series momentum in commodities' : 'A question, e.g. does carry survive transaction costs in EM FX?') +
       '" aria-label="Question">' + esc(DRAFT) + '</textarea></label>' +
       '<div class="btns"><button class="btn primary" data-act="bg">Run in background</button></div>' +
-      '<div class="hint">' + esc(MODE_HINT[ASK_MODE]) + ' Claude answers on your plan and the answer appears below; you can close the app. ' +
+      '<div class="hint">' + esc(MODE_HINT[ASK_MODE]) + ' Claude starts within about a minute, on your plan, and the answer appears below; you can close the app. ' +
       'To watch it live instead: <a href="#" data-act="claude">open in Claude</a>' +
       (ASK_MODE === 'council' ? ' · <a href="#" data-act="council">copy /council</a>' : '') + '.</div>';
     loadCouncil();

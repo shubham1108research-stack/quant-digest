@@ -2965,7 +2965,8 @@ function queueAsk(q,el,mode){
   mode=mode||askMode();
   fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID,mode:mode})})
     .then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||r.status);return j;}))
-    .then(()=>{if(el)el.value='';toast('Running in the background \u2014 the answer appears here when the routine has run. You can close this page.');loadCouncilIdx(true);})
+    .then(j=>{if(el)el.value='';toast(j.started?'Started \u2014 Claude is working on it now. The answer appears here in a few minutes; you can close this page.'
+      :'Queued \u2014 '+(j.start_note||'not started')+'. The hourly run picks it up.');loadCouncilIdx(true);})
     .catch(e=>toast('Could not queue: '+String(e.message||e).slice(0,120)));
 }
 function wireCouncilNotes(){
@@ -3536,7 +3537,7 @@ function renderAsk(notice){
     }"></textarea>
       <button id="asksend" ${asking?'disabled':''}>${asking?'\u2026':(askMode()==='litreview'?'Run in background':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
       ${askMode()==='litreview'?'':'<button id="askbg" class="askclaude" title="Claude answers it on your plan through the scheduled routine, with full archive access \u2014 no API cost, you can close the page; the answer appears here">Run in background</button>'}</div>
-    <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Answers appear here after the routine\u2019s next run. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' \u00b7 <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>
+    <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Claude starts on it within about a minute and the answer appears here. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' \u00b7 <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>
     ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
   const oc=$('askclaude');if(oc)oc.onclick=e=>{e.preventDefault();const el=$('askq');openInClaude(el.value);};

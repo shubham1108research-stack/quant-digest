@@ -6,11 +6,11 @@
 //   GET    /api/council?id=<id>          -> one full note
 //   GET    /api/council?queue=1          -> the offline queue
 //   GET    /api/council?candidates=1     -> papers proposed from outside the archive
-//   POST   /api/council {question, thread_id} -> queue a question for the routine
+//   POST   /api/council {question, thread_id, mode} -> queue a request and start the routine
 //   DELETE /api/council?id=<id>          -> delete a note
 //   DELETE /api/council?request=<id>     -> drop a queued question
 //   DELETE /api/council?candidate=<id>   -> dismiss a candidate (also after it is added)
-import { deleteNote, dropCandidate, dropRequest, enqueue, getNote, listCandidates,
+import { deleteNote, dropCandidate, dropRequest, enqueue, fireRoutine, getNote, listCandidates,
   listNotes, listQueue } from "../_lib/council.js";
 
 const json = (o, s) => new Response(JSON.stringify(o), { status: s || 200,
@@ -32,7 +32,11 @@ export async function onRequestGet({ request, env }) {
 export async function onRequestPost({ request, env }) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: "expected JSON" }, 400); }
-  try { return json(await enqueue(env, body || {})); } catch (e) { return json({ error: e.message }, 400); }
+  let r;
+  try { r = await enqueue(env, body || {}); } catch (e) { return json({ error: e.message }, 400); }
+  // fire on press: start the routine now (best effort; the hourly run is the fallback)
+  const f = await fireRoutine(env, "a " + (r.mode || "council") + " request was queued");
+  return json(Object.assign({}, r, { started: !!f.started, start_note: f.started ? "" : f.reason }));
 }
 
 export async function onRequestDelete({ request, env }) {
