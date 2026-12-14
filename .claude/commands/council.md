@@ -7,7 +7,7 @@ Run the research council on this question:
 
 $ARGUMENTS
 
-If the arguments start with `[thread:SOMETHING]`, that is the site conversation id: remove it from the question and keep it as THREAD_ID. Otherwise THREAD_ID is empty.
+If the arguments start with `[thread:SOMETHING]`, that is the site conversation id: remove it from the question and keep it as THREAD_ID. Otherwise THREAD_ID is empty. REQUEST_ID is empty unless /council-queue gave you one.
 
 Follow these steps exactly. You orchestrate; you do not answer the question yourself.
 
@@ -19,13 +19,16 @@ Follow these steps exactly. You orchestrate; you do not answer the question your
 
 4. **Verdict.** Launch the `moderator` subagent once, with the question and all eight texts (four answers and four rebuttals, labelled by role and round).
 
-5. **Save.** Call `save_council` once with:
+5. **Suggest new papers.** Collect the "New papers worth adding" from the moderator (and any members' suggestions it endorsed). If there are any, call `suggest_papers` once with the question and those papers (id `doi:…` or `arxiv:…`, title, year, venue, url, why, source). This only proposes them; the owner adds them on the site.
+
+6. **Save.** Call `save_council` once with:
    - `question`: the question, without the thread tag;
    - `thread_id`: THREAD_ID, if any;
    - `specialists`: four entries `{role, answer, rebuttal}` using the role names Lead Researcher, Economist, Statistician and Trader;
    - `verdict`: the moderator's full output;
-   - `cited_uids`: every paper uid cited anywhere in the council.
+   - `cited_uids`: every paper uid cited anywhere in the council;
+   - `request_id`: REQUEST_ID, if this council answers a queued question (see /council-queue).
    
    Do not write the council to any file in this repository. The repository is public.
 
-6. **Report.** Show the user the moderator's verdict in full. Then show each member's position in one or two lines, whether `save_council` succeeded, and how many papers were cited.
+7. **Report.** Show the moderator's verdict in full. Then show each member's position in one or two lines, whether `save_council` succeeded, how many papers were cited (archive and new), and how many were suggested for adding.

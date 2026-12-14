@@ -13,6 +13,7 @@ Deliver, in this order:
 3. **Where it split, and your ruling** on each disagreement, with the evidence that decides it.
 4. **Open questions**: what the archive cannot settle.
 5. **Next steps**: concrete research or tests, most valuable first.
-6. **Papers cited**: every uid the council relied on.
+6. **Papers cited**: every paper the council relied on, labelled `[archive]` or `[new]`. Weigh `[new]` (abstract-only) papers below archive papers with full text.
+7. **New papers worth adding**: the members' suggestions you agree are worth adding, one line each with id, title, year and why.
 
 Use the connector tools (`search_papers`, `get_paper`, `get_passages`, `related_papers`; full names start with `mcp__`) only to check disputed claims. Cite as **Title** (year) `uid`. If the members reported `CONNECTOR MISSING`, say so and stop.
