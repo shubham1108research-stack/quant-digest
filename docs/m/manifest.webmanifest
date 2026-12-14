@@ -3,12 +3,17 @@
   "short_name": "Digest",
   "description": "Today's quant research papers, scored and summarised.",
   "id": "/m/",
-  "start_url": "/m/#/recent",
+  "start_url": "/m/#/today",
   "scope": "/m/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#F6F8F7",
   "theme_color": "#F6F8F7",
+  "shortcuts": [
+    { "name": "Search", "url": "/m/#/search" },
+    { "name": "Ask", "url": "/m/#/ask" },
+    { "name": "Saved", "url": "/m/#/saved" }
+  ],
   "icons": [
     { "src": "/m/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/m/icon-512.png", "sizes": "512x512", "type": "image/png" },
