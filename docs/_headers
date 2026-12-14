@@ -50,3 +50,21 @@
 
 /artifacts.json
   Cache-Control: no-cache, must-revalidate
+
+# The phone site (docs/m/). The shell revalidates so a deploy shows on the
+# next open; the service worker must never be served stale, or a broken
+# worker could pin old files on every installed phone.
+/m/
+  Cache-Control: no-cache, must-revalidate
+
+/m/feed.json
+  Cache-Control: no-cache, must-revalidate
+
+/m/sw.js
+  Cache-Control: no-cache, must-revalidate
+
+/m/app.js
+  Cache-Control: no-cache, must-revalidate
+
+/m/app.css
+  Cache-Control: no-cache, must-revalidate

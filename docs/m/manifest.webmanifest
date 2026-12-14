@@ -1,0 +1,17 @@
+{
+  "name": "The Quant Research Digest",
+  "short_name": "Digest",
+  "description": "Today's quant research papers, scored and summarised.",
+  "id": "/m/",
+  "start_url": "/m/#/recent",
+  "scope": "/m/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F6F8F7",
+  "theme_color": "#F6F8F7",
+  "icons": [
+    { "src": "/m/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/m/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/m/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -86,6 +86,46 @@ def _export(con) -> list[dict]:
     return out
 
 
+MOBILE_WINDOW_DAYS = 30
+_MOBILE_FIELDS = (
+    "uid", "title", "url", "pdf_url", "authors", "source", "section", "tier",
+    "date", "seen", "score", "relevance_category", "relevance_posterior",
+    "generality", "contribution", "contribution_provisional", "testability",
+    "novelty_type", "novelty_posterior", "consensus_n", "watchlist",
+    "watchlist_author", "topic", "sleeves", "desk_fit", "summary",
+)
+
+
+def _write_mobile_feed(docs, data) -> None:
+    """docs/m/feed.json: what the phone site (docs/m/) reads on open.
+
+    data.json is ~4 MB over 60 days, too much for a phone on every launch, so
+    this is the last 30 days with only the fields the phone shows. Built from
+    the same export, so it can never disagree with the desktop portal.
+    """
+    cutoff = (dt.date.today() - dt.timedelta(days=MOBILE_WINDOW_DAYS)).isoformat()
+    items = []
+    for x in data:
+        if (x["date"] or x["seen"] or "")[:10] < cutoff:
+            continue
+        r = {k: x.get(k) for k in _MOBILE_FIELDS}
+        a = r.get("authors") or ""
+        if isinstance(a, list):
+            a = ", ".join(map(str, a))
+        r["authors"] = a if len(a) <= 160 else a[:157].rsplit(",", 1)[0] + ", et al."
+        items.append({k: v for k, v in r.items() if v not in (None, "", [], False)})
+    feed = {
+        "built": dt.datetime.utcnow().replace(microsecond=0).isoformat(),
+        "window_days": MOBILE_WINDOW_DAYS,
+        "n_total": len(data),
+        "sleeves": {k: SLEEVE_LABEL.get(k, k) for k in config.SLEEVES},
+        "items": items,
+    }
+    (docs / "m").mkdir(exist_ok=True)
+    (docs / "m" / "feed.json").write_text(
+        json.dumps(feed, separators=(",", ":"), default=str), encoding="utf-8")
+
+
 def build(con) -> int:
     data = _export(con)
     docs = pathlib.Path("docs")
@@ -106,6 +146,7 @@ def build(con) -> int:
     recent = [x for x in data if (x["date"] or x["seen"] or "")[:10] >= cutoff]
     (docs / "data.json").write_text(json.dumps(recent, default=str), encoding="utf-8")
     (docs / "archive.json").write_text(json.dumps(data, default=str), encoding="utf-8")
+    _write_mobile_feed(docs, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
         (docs / "classics.json").write_text("[]", encoding="utf-8")
@@ -165,6 +206,20 @@ _INDEX = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The Quant Research Digest</title>
+<script>
+/* Phones go to the phone site (docs/m/) unless they chose this one: the
+   ?desktop=1 links there set qd_desktop, and opening /m/ clears it. Runs
+   before anything renders, so a phone never paints the desktop layout. */
+(function(){
+  try{
+    var q=location.search.indexOf('desktop=1')>=0;
+    if(q)localStorage.setItem('qd_desktop','1');
+    if(!q&&localStorage.getItem('qd_desktop')!=='1'&&window.matchMedia('(max-width: 700px)').matches){
+      location.replace('/m/');
+    }
+  }catch(e){}
+})();
+</script>
 <style>
 @font-face{font-family:Newsreader;font-style:normal;font-weight:400;font-display:swap;
   src:url(fonts/newsreader-400.woff2) format('woff2');}
