@@ -583,6 +583,8 @@ table.cot td.p{width:26%}
 .askmode button+button{border-left:1px solid var(--line)}
 .askmode button:hover:not(.on){color:var(--accent)}
 .askmode button.on{background:var(--ink);color:var(--panel)}
+.askbgstat{font-size:13px;margin:6px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.askbgstat.ok{border-color:#2e7d4f;color:#2e7d4f}.askbgstat.warn{border-color:#b7791f;color:#8a5a12}.askbgstat.err{border-color:#c0392b;color:#c0392b}
 .askbox button.askclaude{background:var(--panel);color:var(--accent);border:1px solid var(--line)}
 .councils{margin:14px 0}
 .cnote,.cmore{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:8px 0;padding:10px 14px}
@@ -2959,15 +2961,21 @@ let COUNCIL_Q=null,COUNCIL_CANDS=null;
 // RUN IN BACKGROUND: the request goes to the private queue (/api/council) and
 // the scheduled routine (.claude/commands/council-queue.md) answers it on the
 // owner's Claude plan; the answer is saved back and shows in this tab.
+// The outcome stays on the page under the box (ASK_BG), not only in a toast.
+let ASK_BG=null;
+const askBgHtml=()=>ASK_BG?`<div id="askbgstat" class="askbgstat ${ASK_BG.k}" role="status">${esc(ASK_BG.t)}</div>`:'<div id="askbgstat" hidden></div>';
+function setAskBg(k,t){ASK_BG=k?{k,t}:null;const n=$('askbgstat');if(n)n.outerHTML=askBgHtml();if(k&&k!=='busy')toast(t);}
 function queueAsk(q,el,mode){
   q=String(q||'').trim();
-  if(!q){toast('Type a question first.');return;}
+  if(!q){setAskBg('err','Type a question first.');return;}
   mode=mode||askMode();
-  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID,mode:mode})})
-    .then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||r.status);return j;}))
-    .then(j=>{if(el)el.value='';toast(j.started?'Started \u2014 Claude is working on it now. The answer appears here in a few minutes; you can close this page.'
-      :'Queued \u2014 '+(j.start_note||'not started')+'. The hourly run picks it up.');loadCouncilIdx(true);})
-    .catch(e=>toast('Could not queue: '+String(e.message||e).slice(0,120)));
+  setAskBg('busy','Sending it to the queue\u2026');
+  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID,mode:mode}),signal:AbortSignal.timeout?AbortSignal.timeout(20000):undefined})
+    .then(r=>r.text().then(t=>{let j;try{j=JSON.parse(t);}catch(e){j={error:(r.redirected?'signed out \u2014 reload the page to sign in again':t.slice(0,120))};}
+      if(!r.ok||!j.id)throw new Error((j.error||('HTTP '+r.status))+(r.ok?'':' (HTTP '+r.status+')'));return j;}))
+    .then(j=>{if(el)el.value='';setAskBg(j.started?'ok':'warn',j.started?'Started \u2014 Claude is working on it now. The answer appears here in a few minutes; you can close this page.'
+      :'Queued, but Claude was not started ('+(j.start_note||'unknown reason')+'). The hourly run picks it up.');loadCouncilIdx(true);})
+    .catch(e=>setAskBg('err','Not sent: '+String(e.message||e).slice(0,220)));
 }
 function wireCouncilNotes(){
   document.querySelectorAll('.cnote').forEach(d=>d.ontoggle=()=>{
@@ -3537,7 +3545,7 @@ function renderAsk(notice){
     }"></textarea>
       <button id="asksend" ${asking?'disabled':''}>${asking?'\u2026':(askMode()==='litreview'?'Run in background':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
       ${askMode()==='litreview'?'':'<button id="askbg" class="askclaude" title="Claude answers it on your plan through the scheduled routine, with full archive access \u2014 no API cost, you can close the page; the answer appears here">Run in background</button>'}</div>
-    <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Claude starts on it within about a minute and the answer appears here. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' \u00b7 <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>
+    <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Claude starts on it within about a minute and the answer appears here. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' \u00b7 <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>${askBgHtml()}
     ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
   const oc=$('askclaude');if(oc)oc.onclick=e=>{e.preventDefault();const el=$('askq');openInClaude(el.value);};

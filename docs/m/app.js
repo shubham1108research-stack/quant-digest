@@ -64,6 +64,11 @@
     var t = $('toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toastT); toastT = setTimeout(function () { t.hidden = true; }, ms || 3800);
   }
+  // never fail silently: an unexpected script error shows as a toast
+  window.addEventListener('error', function (e) { toast('Something went wrong in the app: ' + String((e && e.message) || 'script error').slice(0, 140), 8000); });
+  window.addEventListener('unhandledrejection', function (e) {
+    var m = e && e.reason && (e.reason.message || e.reason); toast('Something went wrong in the app: ' + String(m || 'request failed').slice(0, 140), 8000);
+  });
   function copy(text) {
     try { if (navigator.clipboard) return navigator.clipboard.writeText(text).catch(function () {}); } catch (e) {}
     return Promise.resolve();
@@ -103,7 +108,14 @@
       opts.body = JSON.stringify(opts.json);
       delete opts.json;
     }
+    var ctl = null, timer = 0, tmo = opts.timeout;
+    if (opts.timeout && window.AbortController) {
+      ctl = new AbortController(); opts.signal = ctl.signal;
+      timer = setTimeout(function () { ctl.abort(); }, opts.timeout);
+    }
+    delete opts.timeout;
     return fetch(url, opts).then(function (r) {
+      clearTimeout(timer);
       var ct = r.headers.get('content-type') || '';
       if (r.type === 'opaqueredirect' || (r.redirected && ct.indexOf('json') < 0)) {
         banner('session'); throw new Error('signed out');
@@ -120,11 +132,17 @@
           throw err;
         });
     }, function () {
+      clearTimeout(timer);
+      if (ctl && ctl.signal.aborted) throw new Error('the server did not answer within ' + Math.round(tmo / 1000) + ' seconds');
       if (navigator.onLine === false) { banner('offline'); throw new Error('offline'); }
       banner('session'); throw new Error('signed out');
     });
   }
-  var previewMsg = 'This answers only on the main site address, not on a preview link.';
+  // The API answers only on the main address: _middleware.js refuses every
+  // other hostname (branch previews, deployment aliases) on purpose.
+  var MAIN_HOST = 'quant-digest-e62.pages.dev';
+  var ON_PREVIEW = location.hostname !== MAIN_HOST && /\.pages\.dev$/.test(location.hostname);
+  var previewMsg = 'preview links cannot reach the server (it accepts requests only on ' + MAIN_HOST + ', a security rule). Use the main address.';
   function errMsg(e) { return e.preview ? previewMsg : String(e.message || e).slice(0, 160); }
 
   // ------------------------------------------------------------- papers
@@ -466,15 +484,38 @@
         }, 60000);
       });
   }
+  // The result of the last Run in background, shown under the button until the
+  // next press: a toast alone can hide behind the phone's keyboard.
+  var BGSTAT = null;             // {kind: 'busy'|'ok'|'warn'|'err', text}
+  function bgStatHtml() {
+    return '<div id="bgstat" class="bgstat' + (BGSTAT ? ' ' + BGSTAT.kind : '') + '" role="status" aria-live="polite"' +
+      (BGSTAT ? '' : ' hidden') + '>' + (BGSTAT ? (BGSTAT.kind === 'busy' ? '<span class="spin"></span>' : '') + esc(BGSTAT.text) : '') + '</div>';
+  }
+  function setBgStat(kind, text) {
+    BGSTAT = kind ? { kind: kind, text: text } : null;
+    var n = $('bgstat');
+    if (n) { n.outerHTML = bgStatHtml(); n = $('bgstat'); if (n && !n.hidden && n.scrollIntoView) n.scrollIntoView({ block: 'nearest' }); }
+    if (kind === 'err' || kind === 'warn' || (kind === 'ok' && !n)) toast(text, 8000);   // the paper view has no status line
+  }
   function runInBackground(q, mode, el) {
     q = String(q || '').trim();
-    if (!q) { toast('Type a question first.'); return Promise.resolve(false); }
-    if (el) el.disabled = true;
-    return api('/api/council', { json: { question: q, thread_id: THREAD, mode: mode } }).then(function (j) {
-      toast(j && j.started ? 'Started. Claude is working on it now; the answer appears on the Ask tab in a few minutes. You can close the app.'
-        : 'Queued (' + ((j && j.start_note) || 'not started') + '). The hourly run picks it up.', 7000);
+    if (!q) { setBgStat('err', 'Type a question first.'); return Promise.resolve(false); }
+    var ta = $('askq'); if (ta && ta.blur) ta.blur();          // close the keyboard so the status shows
+    var label = el ? el.textContent : '';
+    if (el) { el.disabled = true; el.textContent = 'Sending…'; }
+    setBgStat('busy', 'Sending it to the queue…');
+    var done = function () { if (el) { el.disabled = false; el.textContent = label; } };
+    return api('/api/council', { json: { question: q, thread_id: THREAD, mode: mode }, timeout: 20000 }).then(function (j) {
+      done();
+      if (!j || !j.id) throw new Error('the server did not confirm it (' + String((j && (j.error || j.text)) || 'empty reply').slice(0, 80) + ')');
+      if (j.started) setBgStat('ok', 'Started: Claude is working on it now. The answer appears below in a few minutes; you can close the app.');
+      else setBgStat('warn', 'Queued, but Claude was not started (' + (j.start_note || 'unknown reason') + '). The hourly run will pick it up.');
       loadCouncil(true); return true;
-    }).catch(function (e) { if (el) el.disabled = false; toast('Could not start it: ' + errMsg(e), 6000); return false; });
+    }).catch(function (e) {
+      done();
+      setBgStat('err', 'Not sent: ' + errMsg(e) + (e.status ? ' (HTTP ' + e.status + ')' : ''));
+      return false;
+    });
   }
   function promptFor(q, mode) {
     return CLAUDE_COMMON.join(' ') + '\n\n' + (CLAUDE_TASK[mode] || CLAUDE_TASK.analyse) + '\n\n' + q;
@@ -495,7 +536,8 @@
       '<div class="btns"><button class="btn primary" data-act="bg">Run in background</button></div>' +
       '<div class="hint">' + esc(MODE_HINT[ASK_MODE]) + ' Claude starts within about a minute, on your plan, and the answer appears below; you can close the app. ' +
       'To watch it live instead: <a href="#" data-act="claude">open in Claude</a>' +
-      (ASK_MODE === 'council' ? ' · <a href="#" data-act="council">copy /council</a>' : '') + '.</div>';
+      (ASK_MODE === 'council' ? ' · <a href="#" data-act="council">copy /council</a>' : '') + '.</div>' + bgStatHtml() +
+      (ON_PREVIEW ? '<div class="note bad">You are on a preview link (' + esc(location.hostname) + '). The server refuses requests here on purpose, so Run in background and the answers list cannot work on this link. They work on ' + MAIN_HOST + '.</div>' : '');
     loadCouncil();
     var C = CIDX || { loading: true, notes: [], queue: [], cands: [] };
     if (C.err) html += '<div class="note">Could not load answers (' + esc(C.err) + ').</div>';
@@ -880,7 +922,7 @@
         toast('Copied /council. Paste it into a Claude Code session on the quant-digest repo; the verdict is saved here.', 7000);
       }
       else if (a === 'bg') {
-        runInBackground(q, ASK_MODE, el).then(function (ok) { if (ok) { DRAFT = ''; store.set('qd_m_draft', ''); if ($('askq')) $('askq').value = ''; el.disabled = false; } });
+        runInBackground(q, ASK_MODE, el).then(function (ok) { if (ok) { DRAFT = ''; store.set('qd_m_draft', ''); if ($('askq')) $('askq').value = ''; } });
       }
       else if (a === 'addid') {
         var raw = $('addid').value, id = normId(raw);
