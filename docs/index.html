@@ -396,6 +396,13 @@ table.cot td.p{width:26%}
 .creb b{font-family:var(--sans);font-size:11px;color:var(--muted)}
 .cfoot{margin-top:10px;font-family:var(--sans);font-size:11.5px;color:var(--faint)}
 .cdel{font:inherit;color:var(--faint);background:none;border:0;cursor:pointer;text-decoration:underline;padding:0}
+.cqueued{font-family:var(--sans);font-size:13px;margin:8px 0;padding:8px 12px;border:1px dashed var(--line);border-radius:8px}
+.ccand{margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:14.5px}
+.ccand a{color:var(--ink);font-weight:600}
+.cwhy{font-family:var(--sans);font-size:12.5px;color:var(--muted);margin-top:4px;line-height:1.5}
+.cacts{margin-top:6px;font-family:var(--sans);font-size:12px}
+.rkey{margin:8px 0;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:6px;word-break:break-all;font-size:12px}
+#rknew{margin-top:8px;font-family:var(--sans);font-size:12.5px}
 .bwrap{max-width:none;padding:22px 20px 60px}
 .bhead{font-family:var(--sans);font-size:12px;color:var(--muted);margin:0 0 12px;line-height:1.55}
 .bform{display:flex;gap:8px;margin:0 0 6px}
@@ -2659,7 +2666,9 @@ function askSubmit(){
 const CLAUDE_COMMON=[
   'Use my Quant Digest connector (search_papers, get_paper, get_passages, related_papers) to work from my research archive.',
   'Search several phrasings before you answer, and read passages from the papers you lean on most.',
-  'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.'];
+  'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.',
+  'Also search outside the archive with the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
+  'Never add papers yourself: at the end, call suggest_papers once with the [new] papers worth adding (id doi:... or arxiv:..., title, year, why), so I can review them on my site.'];
 const CLAUDE_TASK={
   analyse:'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
   council:'Task: run a research council on the question below with five roles. Round 1, each role states its own view independently, with its own archive searches and cited papers, before reading any other: the Lead Researcher (frames the question, strongest evidence-based case), the Economist (mechanism, risk premium or behavioural story, regime dependence), the Statistician (data snooping, sample length, look-ahead, out-of-sample and post-publication decay) and the Trader (costs, capacity, turnover, crowding, drawdowns, fit with trend and carry). Round 2, each of those four rebuts the others in a short paragraph. Then the Moderator checks the disputed claims in the archive and gives a verdict with confidence, the rulings on each disagreement, open questions and next steps.',
@@ -2681,10 +2690,12 @@ let COUNCIL_IDX=null;const COUNCIL_FULL={};
 function loadCouncilIdx(force){
   if(COUNCIL_IDX&&!force)return;
   COUNCIL_IDX=COUNCIL_IDX||[];
-  fetch('/api/council').then(r=>r.ok?r.json():{notes:[]}).then(j=>{
-    COUNCIL_IDX=j.notes||[];
-    if(VIEW==='ask'&&askMode()==='council')renderAsk();
-  }).catch(()=>{});
+  const get=(u,k)=>fetch(u).then(r=>r.ok?r.json():{}).then(j=>j[k]||[]).catch(()=>[]);
+  Promise.all([get('/api/council','notes'),get('/api/council?queue=1','queue'),get('/api/council?candidates=1','candidates'),
+    fetch('/api/routine-key').then(r=>r.ok?r.json():[]).catch(()=>[])]).then(([n,q,c,k])=>{
+    COUNCIL_IDX=n;COUNCIL_Q=q;COUNCIL_CANDS=c;ROUTINE_KEYS=Array.isArray(k)?k:[];
+    if(VIEW==='ask'&&(askMode()==='council'||askMode()==='litreview'))renderAsk();
+  });
 }
 function councilNoteBody(n){
   const sp=(n.specialists||[]).map(x=>`<details class="crole"><summary>${esc(x.role)}</summary>
@@ -2698,13 +2709,48 @@ function councilCard(n){
     <div class="cbody">${COUNCIL_FULL[n.id]?councilNoteBody(COUNCIL_FULL[n.id]):'Loading…'}</div></details>`;
 }
 function savedCouncilsBlock(){
-  if(askMode()!=='council')return '';
+  const m=askMode();
+  if(m!=='council'&&m!=='litreview')return '';
   loadCouncilIdx();
+  const cands=candidatesBlock();
+  if(m==='litreview')return cands?`<div class="councils">${cands}</div>`:'';
   const mine=COUNCIL_IDX.filter(n=>n.thread_id===CHAT_ID);
   const rest=COUNCIL_IDX.filter(n=>n.thread_id!==CHAT_ID);
-  if(!mine.length&&!rest.length)return '';
-  return `<div class="councils">${mine.map(councilCard).join('')}
-    ${rest.length?`<details class="cmore"><summary>Saved councils from Claude Code (${rest.length})</summary>${rest.map(councilCard).join('')}</details>`:''}</div>`;
+  const waiting=(COUNCIL_Q||[]).filter(r=>(r.status==='queued'||r.status==='running')&&(r.thread_id===CHAT_ID||!r.thread_id));
+  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running':'queued'}</span> ${esc(r.question)}
+    <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
+  return `<div class="councils">${wq}${mine.map(councilCard).join('')}
+    ${rest.length?`<details class="cmore"><summary>Saved councils from Claude Code (${rest.length})</summary>${rest.map(councilCard).join('')}</details>`:''}
+    ${cands}${routineKeyBlock()}</div>`;
+}
+// Papers the agents found OUTSIDE the archive and proposed (connector tool
+// suggest_papers). Nothing enters the archive until Add is pressed here, and
+// then it goes through the same ingest workflow and daily scoring as any paper.
+function candidatesBlock(){
+  const c=COUNCIL_CANDS||[];
+  if(!c.length)return '';
+  const row=x=>`<div class="ccand"><div><a href="${esc(x.url||('https://doi.org/'+x.id.replace(/^doi:/i,'')))}" target="_blank" rel="noopener">${esc(x.title||x.id)}</a>
+      <span class="cdate">${esc([x.year,x.venue,x.source].filter(Boolean).join(' · '))}</span></div>
+      ${x.why?`<div class="cwhy">${esc(x.why)}</div>`:''}
+      <div class="cacts"><button class="addbtn" data-cadd="${esc(x.id)}">+ Add</button> <button class="cdel" data-cdismiss="${esc(x.id)}">dismiss</button></div></div>`;
+  return `<details class="cmore"${c.length<=5?' open':''}><summary>New papers suggested from outside the archive (${c.length})</summary>${c.map(row).join('')}</details>`;
+}
+let ROUTINE_KEYS=null,ROUTINE_NEW='';
+function routineKeyBlock(){
+  return `<details class="cmore" id="rkeys"${ROUTINE_NEW?' open':''}><summary>Offline council: routine key</summary>
+    <div class="cwhy">A scheduled Claude Code routine answers queued questions while you are offline. It needs a key to reach the archive: create one here and paste it into the routine environment as QD_ROUTINE_KEY. Shown once; valid 90 days.</div>
+    ${ROUTINE_NEW?`<div class="rkey"><code>${esc(ROUTINE_NEW)}</code></div>`:''}
+    ${(ROUTINE_KEYS||[]).map(k=>`<div class="cqueued">${esc(k.label)} <span class="cdate">created ${esc(String(k.created).slice(0,10))} · expires ${esc(new Date(k.exp*1000).toISOString().slice(0,10))}</span> <button class="cdel" data-rkrevoke="${esc(k.id)}">revoke</button></div>`).join('')}
+    <button class="cdel" id="rknew">Create a routine key</button></details>`;
+}
+let COUNCIL_Q=null,COUNCIL_CANDS=null;
+function queueCouncil(q,el){
+  q=String(q||'').trim();
+  if(!q){toast('Type a question first.');return;}
+  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID})})
+    .then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||r.status);return j;}))
+    .then(()=>{if(el)el.value='';toast('Queued — the routine answers it on its next run, and the verdict appears here.');loadCouncilIdx(true);})
+    .catch(e=>toast('Could not queue: '+String(e.message||e).slice(0,120)));
 }
 function wireCouncilNotes(){
   document.querySelectorAll('.cnote').forEach(d=>d.ontoggle=()=>{
@@ -2714,6 +2760,22 @@ function wireCouncilNotes(){
       COUNCIL_FULL[id]=n;d.querySelector('.cbody').innerHTML=councilNoteBody(n);wireCouncilNotes();
     }).catch(e=>{d.querySelector('.cbody').textContent='Could not load this council ('+e+').';});
   });
+  document.querySelectorAll('[data-cdrop]').forEach(b=>b.onclick=()=>
+    fetch('/api/council?request='+encodeURIComponent(b.dataset.cdrop),{method:'DELETE'}).then(()=>loadCouncilIdx(true)));
+  document.querySelectorAll('[data-cdismiss]').forEach(b=>b.onclick=()=>
+    fetch('/api/council?candidate='+encodeURIComponent(b.dataset.cdismiss),{method:'DELETE'}).then(()=>loadCouncilIdx(true)));
+  document.querySelectorAll('[data-cadd]').forEach(b=>b.onclick=async()=>{
+    b.dataset.add=b.dataset.cadd;await addPaper(b);
+    if(b.classList.contains('done'))fetch('/api/council?candidate='+encodeURIComponent(b.dataset.cadd),{method:'DELETE'}).then(()=>loadCouncilIdx(true));
+  });
+  document.querySelectorAll('[data-rkrevoke]').forEach(b=>b.onclick=()=>{
+    if(!confirm('Revoke this routine key? The routine stops working until it gets a new one.'))return;
+    fetch('/api/routine-key?id='+encodeURIComponent(b.dataset.rkrevoke),{method:'DELETE'}).then(()=>{ROUTINE_NEW='';loadCouncilIdx(true);});
+  });
+  const rk=$('rknew');if(rk)rk.onclick=()=>fetch('/api/routine-key',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({label:'council routine'})})
+    .then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||r.status);return j;}))
+    .then(j=>{ROUTINE_NEW=j.key;try{navigator.clipboard.writeText(j.key).catch(()=>{});}catch(e){}toast('Key created and copied — it is shown only once.');loadCouncilIdx(true);})
+    .catch(e=>toast('Could not create a key: '+String(e.message||e).slice(0,120)));
   document.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=()=>{
     if(!confirm('Delete this saved council?'))return;
     fetch('/api/council?id='+encodeURIComponent(b.dataset.cdel),{method:'DELETE'}).then(()=>loadCouncilIdx(true));
@@ -3258,12 +3320,13 @@ function renderAsk(notice){
     }"></textarea>
       <button id="asksend" ${asking?'disabled':''}>${asking?'…':(askMode()==='litreview'?'Open in Claude':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
       ${askMode()==='litreview'?'':'<button id="askclaude" class="askclaude" title="Run this in claude.ai instead, through your Quant Digest connector — no API cost">Open in Claude</button>'}
-      ${askMode()==='council'?'<button id="askcouncil" class="askclaude" title="Five independent subagents in Claude Code — copies /council with this question; the result comes back here">Run /council</button>':''}</div>
+      ${askMode()==='council'?'<button id="askcouncil" class="askclaude" title="Five independent subagents in Claude Code — copies /council with this question; the result comes back here">Run /council</button><button id="askqueue" class="askclaude" title="Leave it for the scheduled routine — you can be offline; the verdict appears here after its next run">Queue it</button>':''}</div>
     ${askMode()==='litreview'?'<div class="outtog">Runs in claude.ai on your plan: it searches this archive through your Quant Digest connector. The answer stays in claude.ai.</div>':''}
     ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
   const oc=$('askclaude');if(oc)oc.onclick=()=>{const el=$('askq');openInClaude(el.value);};
   const occ=$('askcouncil');if(occ)occ.onclick=()=>{const el=$('askq');runCouncilInCode(el.value);};
+  const oq=$('askqueue');if(oq)oq.onclick=()=>{const el=$('askq');queueCouncil(el.value,el);};
   wireCouncilNotes();
   document.querySelectorAll('[data-mode2]').forEach(b=>b.onclick=()=>setAskMode(b.dataset.mode2));
   const ta=$('askq');
@@ -3274,7 +3337,7 @@ function renderAsk(notice){
   document.querySelectorAll('[data-del]').forEach(b=>b.onclick=e=>deleteChat(b.dataset.del,e));
   document.querySelectorAll('.exq').forEach(b=>b.onclick=()=>doAsk(b.dataset.q));
   document.querySelectorAll('.reask').forEach(b=>b.onclick=()=>doAsk(b.dataset.q,true));
-  document.querySelectorAll('.addbtn:not(.done)').forEach(b=>b.onclick=()=>addPaper(b));
+  document.querySelectorAll('.addbtn:not(.done):not([data-cadd])').forEach(b=>b.onclick=()=>addPaper(b));
   document.querySelectorAll('.dlbtn').forEach(b=>b.onclick=()=>downloadTurn(+b.dataset.dl,b.dataset.fmt));
   typesetMath($('view'));
   // a new turn now appears at the BOTTOM, so bring it into view rather than

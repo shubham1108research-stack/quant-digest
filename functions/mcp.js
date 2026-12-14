@@ -1,8 +1,9 @@
 // /mcp -- an MCP server over the archive (Streamable HTTP transport,
 // stateless, JSON responses; no server-initiated stream, so GET is 405).
-// Read-only over papers and scores. The one write, save_council, only ADDS a
-// note to the private KV store (functions/_lib/council.js); it can never
-// change a paper, a score or state.db.
+// Read-only over papers and scores. The writes only ADD to the private KV
+// store (functions/_lib/council.js): save_council a note, suggest_papers a
+// candidate for the owner to review, next_council_request a claim on a queued
+// question. None can change a paper, a score or state.db, or add a paper.
 //
 // Lets the owner's own Claude (claude.ai custom connector, or Claude Code)
 // search and read the archive with their plan, so Ask / Council / Build style
@@ -17,7 +18,7 @@
 // related_papers uses the vectors already stored in vec.bin.
 import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
 import { abstractOf, loadArchive, passages, queued, record, related, search, summaries } from "./_lib/archive.js";
-import { saveCouncil } from "./_lib/council.js";
+import { addCandidates, claimNext, saveCouncil } from "./_lib/council.js";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -32,7 +33,9 @@ const INSTRUCTIONS = "Quant Digest is a curated archive of ~23,000 quantitative-
   + "field's own vocabulary (e.g. 'time-series momentum', 'trend following', 'CTA'), then use "
   + "related_papers on the best hits to reach papers that share no words with the query. "
   + "save_council stores a finished /council run (question, each role's answer, the verdict) "
-  + "privately so it shows on the site; call it once, at the end of a council.";
+  + "privately so it shows on the site; call it once, at the end of a council. suggest_papers "
+  + "proposes papers found OUTSIDE the archive for the owner to review; it never adds them. "
+  + "next_council_request hands an unattended routine the next question queued on the site.";
 
 const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
@@ -103,7 +106,35 @@ const TOOLS = [
       }, required: ["role", "answer"], additionalProperties: false } },
       verdict: { type: "string", description: "The moderator's verdict, open questions and next steps." },
       cited_uids: { type: "array", maxItems: 150, items: { type: "string" } },
+      request_id: { type: "string", description: "From next_council_request, when answering a queued question." },
     }, required: ["question", "specialists", "verdict"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "suggest_papers",
+    title: "Suggest papers to add",
+    description: "Propose papers found OUTSIDE the archive (alphaXiv, Scite, OpenAlex) for the owner "
+      + "to review on the site, where an Add button ingests them. Does not add anything. Check each "
+      + "with get_paper first; only propose papers the archive does not have. id must be "
+      + "doi:<doi> (lower case) or arxiv:<id>.",
+    inputSchema: { type: "object", properties: {
+      question: { type: "string", description: "What the papers were found for." },
+      papers: { type: "array", minItems: 1, maxItems: 40, items: { type: "object", properties: {
+        id: { type: "string" }, title: { type: "string" }, year: { type: "string" },
+        venue: { type: "string" }, url: { type: "string" },
+        why: { type: "string", description: "One line: why it is worth adding." },
+        source: { type: "string", description: "Where it was found: alphaxiv, scite, openalex." },
+      }, required: ["id", "title"], additionalProperties: false } },
+    }, required: ["papers"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "next_council_request",
+    title: "Next queued council question",
+    description: "For an unattended routine: claims the oldest question queued on the site's Council "
+      + "tab and returns {request_id, question, thread_id}, or {request: null} when the queue is "
+      + "empty. Run the council on it, then pass request_id to save_council.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
 ];
@@ -127,6 +158,8 @@ function filterOf(a) {
 async function callTool(name, a, env, origin) {
   // the write needs no archive, and must not fail because one is mid-deploy
   if (name === "save_council") return saveCouncil(env, a);
+  if (name === "suggest_papers") return addCandidates(env, a);
+  if (name === "next_council_request") return claimNext(env);
   const D = await loadArchive(env, origin);
   if (name === "search_papers") {
     const q = String(a.query || "").trim().slice(0, 500);
