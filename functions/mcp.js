@@ -101,7 +101,7 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {
       question: { type: "string", description: "The question the council answered." },
       thread_id: { type: "string", description: "The site tab id, if /council was given [thread:ID]." },
-      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain"],
+      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain", "implement"],
         description: "From next_council_request; council when omitted. Only council needs specialists." },
       specialists: { type: "array", minItems: 0, maxItems: 6, items: { type: "object", properties: {
         role: { type: "string" }, answer: { type: "string" }, rebuttal: { type: "string" },

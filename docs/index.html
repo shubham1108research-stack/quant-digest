@@ -652,6 +652,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
 .katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0;}
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="/m/answer.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 </head>
@@ -2708,13 +2709,16 @@ function loadCouncilIdx(force){
       COUNCIL_POLL=setTimeout(()=>{if(VIEW==='ask'&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
   });
 }
-const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain'};
+const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement'};
 const bgTag=m=>BG_LABEL[m]||'Council';
+// Background answers are Markdown: /m/answer.js formats them with links (it
+// escapes first and keeps only http(s) links); plain text if it did not load.
+const qaFmt=t=>window.QDAnswer?`<div class="qa">${QDAnswer.html(t)}</div>`:`<div class="ctext">${esc(t)}</div>`;
 function councilNoteBody(n){
   const sp=(n.specialists||[]).map(x=>`<details class="crole"><summary>${esc(x.role)}</summary>
-    <div class="ctext">${esc(x.answer)}</div>${x.rebuttal?`<div class="creb"><b>Rebuttal</b><div class="ctext">${esc(x.rebuttal)}</div></div>`:''}</details>`).join('');
-  return `<div class="ctext">${esc(n.verdict)}</div>${sp}
-    <div class="cfoot">${(n.cited_uids||[]).length} papers cited · <button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
+    ${qaFmt(x.answer)}${x.rebuttal?`<div class="creb"><b>Rebuttal</b>${qaFmt(x.rebuttal)}</div>`:''}</details>`).join('');
+  return `${qaFmt(n.verdict)}${sp}
+    <div class="cfoot">${(n.cited_uids||[]).length} papers cited · ${window.QDAnswer?`<button class="cdel" data-cdl="${esc(n.id)}">download HTML</button> · `:''}<button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
 }
 function councilCard(n){
   const d=String(n.at||'').slice(0,16).replace('T',' ');
@@ -2799,6 +2803,9 @@ function wireCouncilNotes(){
     .then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||r.status);return j;}))
     .then(j=>{ROUTINE_NEW=j.key;try{navigator.clipboard.writeText(j.key).catch(()=>{});}catch(e){}toast('Key created and copied — it is shown only once.');loadCouncilIdx(true);})
     .catch(e=>toast('Could not create a key: '+String(e.message||e).slice(0,120)));
+  document.querySelectorAll('[data-cdl]').forEach(b=>b.onclick=()=>{
+    const n=COUNCIL_FULL[b.dataset.cdl];if(n&&window.QDAnswer)QDAnswer.download(n);
+  });
   document.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=()=>{
     if(!confirm('Delete this saved council?'))return;
     fetch('/api/council?id='+encodeURIComponent(b.dataset.cdel),{method:'DELETE'}).then(()=>loadCouncilIdx(true));
