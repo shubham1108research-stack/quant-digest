@@ -24,8 +24,11 @@ __pycache__/
 .venv/
 venv/
 
-# Local Claude Code tool settings (not part of the project)
-.claude/
+# Local Claude Code tool settings (not part of the project). The council's
+# subagents and /council command ARE project files, so those two folders ship.
+.claude/*
+!.claude/agents/
+!.claude/commands/
 
 # Fetched full-text PDFs -- NEVER commit these. The repo is public, and these
 # are third-party copyrighted works; they live locally only (tools/fetch_pdfs.py).
