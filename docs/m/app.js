@@ -7,8 +7,8 @@
 // /api/msearch (keyword search over the whole archive, no model), /api/ask
 // mode 'outside' (OpenAlex + arXiv lookup, no model) and mode 'ingest' (queues
 // the ingest workflow), /api/council and /api/routine-key (private KV), and
-// /api/saved. Nothing here calls a language model: Ask hands questions to
-// claude.ai or to the offline council queue.
+// /api/saved. Nothing here calls a language model: Ask puts requests on
+// the private queue, which a scheduled Claude routine answers on your plan.
 (function () {
   'use strict';
 
@@ -64,6 +64,11 @@
     var t = $('toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toastT); toastT = setTimeout(function () { t.hidden = true; }, ms || 3800);
   }
+  // never fail silently: an unexpected script error shows as a toast
+  window.addEventListener('error', function (e) { toast('Something went wrong in the app: ' + String((e && e.message) || 'script error').slice(0, 140), 8000); });
+  window.addEventListener('unhandledrejection', function (e) {
+    var m = e && e.reason && (e.reason.message || e.reason); toast('Something went wrong in the app: ' + String(m || 'request failed').slice(0, 140), 8000);
+  });
   function copy(text) {
     try { if (navigator.clipboard) return navigator.clipboard.writeText(text).catch(function () {}); } catch (e) {}
     return Promise.resolve();
@@ -103,7 +108,14 @@
       opts.body = JSON.stringify(opts.json);
       delete opts.json;
     }
+    var ctl = null, timer = 0, tmo = opts.timeout;
+    if (opts.timeout && window.AbortController) {
+      ctl = new AbortController(); opts.signal = ctl.signal;
+      timer = setTimeout(function () { ctl.abort(); }, opts.timeout);
+    }
+    delete opts.timeout;
     return fetch(url, opts).then(function (r) {
+      clearTimeout(timer);
       var ct = r.headers.get('content-type') || '';
       if (r.type === 'opaqueredirect' || (r.redirected && ct.indexOf('json') < 0)) {
         banner('session'); throw new Error('signed out');
@@ -120,11 +132,17 @@
           throw err;
         });
     }, function () {
+      clearTimeout(timer);
+      if (ctl && ctl.signal.aborted) throw new Error('the server did not answer within ' + Math.round(tmo / 1000) + ' seconds');
       if (navigator.onLine === false) { banner('offline'); throw new Error('offline'); }
       banner('session'); throw new Error('signed out');
     });
   }
-  var previewMsg = 'This answers only on the main site address, not on a preview link.';
+  // The API answers only on the main address: _middleware.js refuses every
+  // other hostname (branch previews, deployment aliases) on purpose.
+  var MAIN_HOST = 'quant-digest-e62.pages.dev';
+  var ON_PREVIEW = location.hostname !== MAIN_HOST && /\.pages\.dev$/.test(location.hostname);
+  var previewMsg = 'preview links cannot reach the server (it accepts requests only on ' + MAIN_HOST + ', a security rule). Use the main address.';
   function errMsg(e) { return e.preview ? previewMsg : String(e.message || e).slice(0, 160); }
 
   // ------------------------------------------------------------- papers
@@ -430,22 +448,74 @@
   var MODES = [['analyse', 'Analyse'], ['council', 'Council'], ['build', 'Build'], ['litreview', 'Lit review']];
   var MODE_HINT = {
     analyse: 'Claude answers from your archive with the Quant Digest connector, citing papers.',
-    council: 'Five roles argue it out. In claude.ai it is one model playing five parts; /council in Claude Code runs five separate agents; Queue it lets the scheduled routine answer while you are offline.',
+    council: 'Five separate agents argue it out, then a moderator rules.',
     build: 'A research note for building it: data, method, pseudocode, validation, traps.',
     litreview: 'A ranked, themed reading list from the archive, with the gaps.'
   };
   var ASK_MODE = store.get('qd_m_askmode', 'analyse');
   var DRAFT = store.get('qd_m_draft', '');
-  var CIDX = null;               // {notes, queue, cands} or null while loading
+  var CIDX = null;               // {notes, queue, cands, keys} or null while loading
   var CFULL = {};
+  var BG_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Lit review', build: 'Build note', explain: 'Explain' };
+  var CSIG = '', CPOLL = 0, CSTALE = false;
+  function busy(q) { return (q || []).some(function (r) { return r.status === 'queued' || r.status === 'running'; }); }
   function loadCouncil(force) {
-    if (CIDX && !force) return;
-    if (!CIDX) CIDX = { loading: true, notes: [], queue: [], cands: [] };
-    var get = function (u, k) { return api(u).then(function (j) { return j[k] || []; }); };
-    Promise.all([get('/api/council', 'notes'), get('/api/council?queue=1', 'queue'), get('/api/council?candidates=1', 'candidates')])
-      .then(function (r) { CIDX = { notes: r[0], queue: r[1], cands: r[2] }; },
-        function (e) { CIDX = { notes: [], queue: [], cands: [], err: errMsg(e) }; })
-      .then(function () { if (TAB === 'ask') renderTab('ask'); });
+    if (CIDX && !force && !CSTALE) return;
+    CSTALE = false;
+    if (!CIDX) CIDX = { loading: true, notes: [], queue: [], cands: [], keys: null };
+    var get = function (u, k) { return api(u).then(function (j) { return k ? (j[k] || []) : j; }); };
+    Promise.all([get('/api/council', 'notes'), get('/api/council?queue=1', 'queue'), get('/api/council?candidates=1', 'candidates'),
+      get('/api/routine-key').then(function (k) { return Array.isArray(k) ? k : null; }, function () { return null; })])
+      .then(function (r) { CIDX = { notes: r[0], queue: r[1], cands: r[2], keys: r[3] }; },
+        function (e) { CIDX = { notes: [], queue: [], cands: [], keys: null, err: errMsg(e) }; })
+      .then(function () {
+        var sig = JSON.stringify([CIDX.notes.map(function (n) { return n.id; }), CIDX.queue.map(function (x) { return x.id + x.status; }), CIDX.cands.length, !!CIDX.err]);
+        // redraw only when something changed, and never under the user's typing
+        var ta = $('askq'), typing = ta && document.activeElement === ta && ta.value;
+        if (TAB === 'ask' && sig !== CSIG && !typing) {
+          var had = ta && document.activeElement === ta;
+          CSIG = sig; renderTab('ask');
+          if (had && $('askq')) $('askq').focus();
+        }
+        // while a request runs in the background, look again every minute
+        clearTimeout(CPOLL);
+        if (busy(CIDX.queue)) CPOLL = setTimeout(function () {
+          if (TAB === 'ask' && !document.hidden) loadCouncil(true); else CSTALE = true;
+        }, 60000);
+      });
+  }
+  // The result of the last Run in background, shown under the button until the
+  // next press: a toast alone can hide behind the phone's keyboard.
+  var BGSTAT = null;             // {kind: 'busy'|'ok'|'warn'|'err', text}
+  function bgStatHtml() {
+    return '<div id="bgstat" class="bgstat' + (BGSTAT ? ' ' + BGSTAT.kind : '') + '" role="status" aria-live="polite"' +
+      (BGSTAT ? '' : ' hidden') + '>' + (BGSTAT ? (BGSTAT.kind === 'busy' ? '<span class="spin"></span>' : '') + esc(BGSTAT.text) : '') + '</div>';
+  }
+  function setBgStat(kind, text) {
+    BGSTAT = kind ? { kind: kind, text: text } : null;
+    var n = $('bgstat');
+    if (n) { n.outerHTML = bgStatHtml(); n = $('bgstat'); if (n && !n.hidden && n.scrollIntoView) n.scrollIntoView({ block: 'nearest' }); }
+    if (kind === 'err' || kind === 'warn' || (kind === 'ok' && !n)) toast(text, 8000);   // the paper view has no status line
+  }
+  function runInBackground(q, mode, el) {
+    q = String(q || '').trim();
+    if (!q) { setBgStat('err', 'Type a question first.'); return Promise.resolve(false); }
+    var ta = $('askq'); if (ta && ta.blur) ta.blur();          // close the keyboard so the status shows
+    var label = el ? el.textContent : '';
+    if (el) { el.disabled = true; el.textContent = 'Sending…'; }
+    setBgStat('busy', 'Sending it to the queue…');
+    var done = function () { if (el) { el.disabled = false; el.textContent = label; } };
+    return api('/api/council', { json: { question: q, thread_id: THREAD, mode: mode }, timeout: 20000 }).then(function (j) {
+      done();
+      if (!j || !j.id) throw new Error('the server did not confirm it (' + String((j && (j.error || j.text)) || 'empty reply').slice(0, 80) + ')');
+      if (j.started) setBgStat('ok', 'Started: Claude is working on it now. The answer appears below in a few minutes; you can close the app.');
+      else setBgStat('warn', 'Queued, but Claude was not started (' + (j.start_note || 'unknown reason') + '). The hourly run will pick it up.');
+      loadCouncil(true); return true;
+    }).catch(function (e) {
+      done();
+      setBgStat('err', 'Not sent: ' + errMsg(e) + (e.status ? ' (HTTP ' + e.status + ')' : ''));
+      return false;
+    });
   }
   function promptFor(q, mode) {
     return CLAUDE_COMMON.join(' ') + '\n\n' + (CLAUDE_TASK[mode] || CLAUDE_TASK.analyse) + '\n\n' + q;
@@ -463,16 +533,21 @@
       '<label class="field"><textarea id="askq" rows="4" placeholder="' +
       (ASK_MODE === 'litreview' ? 'A topic, e.g. time-series momentum in commodities' : 'A question, e.g. does carry survive transaction costs in EM FX?') +
       '" aria-label="Question">' + esc(DRAFT) + '</textarea></label>' +
-      '<div class="btns"><button class="btn primary" data-act="claude">Open in Claude</button>' +
-      (ASK_MODE === 'council' ? '<button class="btn" data-act="council">Run /council</button><button class="btn" data-act="queue">Queue it</button>' : '') +
-      '</div><div class="hint">' + esc(MODE_HINT[ASK_MODE]) + '</div>';
+      '<div class="btns"><button class="btn primary" data-act="bg">Run in background</button></div>' +
+      '<div class="hint">' + esc(MODE_HINT[ASK_MODE]) + ' Claude starts within about a minute, on your plan, and the answer appears below; you can close the app. ' +
+      'To watch it live instead: <a href="#" data-act="claude">open in Claude</a>' +
+      (ASK_MODE === 'council' ? ' · <a href="#" data-act="council">copy /council</a>' : '') + '.</div>' + bgStatHtml() +
+      (ON_PREVIEW ? '<div class="note bad">You are on a preview link (' + esc(location.hostname) + '). The server refuses requests here on purpose, so Run in background and the answers list cannot work on this link. They work on ' + MAIN_HOST + '.</div>' : '');
     loadCouncil();
     var C = CIDX || { loading: true, notes: [], queue: [], cands: [] };
-    if (C.err) html += '<div class="note">Could not load councils (' + esc(C.err) + ').</div>';
+    if (C.err) html += '<div class="note">Could not load answers (' + esc(C.err) + ').</div>';
     var waiting = C.queue.filter(function (r) { return r.status === 'queued' || r.status === 'running'; });
     if (waiting.length) {
-      html += '<div class="sec">Waiting for the routine</div>' + waiting.map(function (r) {
-        return '<div class="card"><div class="q"><span class="tag">' + esc(r.status) + '</span>' + esc(r.question) + '</div>' +
+      html += '<div class="sec">Running in the background</div>' +
+        (C.keys && !C.keys.length ? '<div class="note">No background routine is set up yet, so these wait until one is (More › Background routine key).</div>' : '') +
+        waiting.map(function (r) {
+        return '<div class="card"><div class="q"><span class="tag">' + (r.status === 'running' ? 'running now' : 'queued') + '</span>' +
+          '<span class="tag">' + esc(BG_LABEL[r.mode] || 'Council') + '</span>' + esc(r.question) + '</div>' +
           '<div class="m">' + esc(String(r.at || '').slice(0, 16).replace('T', ' ')) + '</div>' +
           '<div class="acts2"><button class="btn small danger" data-cdrop="' + esc(r.id) + '">Remove</button></div></div>';
       }).join('');
@@ -487,11 +562,11 @@
           '<button class="btn small" data-cdismiss="' + esc(x.id) + '">Dismiss</button></div></div>';
       }).join('');
     }
-    html += '<div class="sec">Saved councils' + (C.notes.length ? ' (' + C.notes.length + ')' : '') + '</div>';
+    html += '<div class="sec">Answers' + (C.notes.length ? ' (' + C.notes.length + ')' : '') + '</div>';
     if (C.loading) html += '<div class="note"><span class="spin"></span>Loading…</div>';
-    else if (!C.notes.length) html += '<div class="note">None yet. Councils run with /council or by the routine are saved here.</div>';
+    else if (!C.notes.length) html += '<div class="note">None yet. Background answers and councils are saved here.</div>';
     else html += C.notes.map(function (n) {
-      return '<details class="card" data-cid="' + esc(n.id) + '"><summary><div class="q">' + esc(n.question) + '</div>' +
+      return '<details class="card" data-cid="' + esc(n.id) + '"><summary><div class="q"><span class="tag">' + esc(BG_LABEL[n.mode] || 'Council') + '</span>' + esc(n.question) + '</div>' +
         '<div class="m">' + esc(String(n.at || '').slice(0, 16).replace('T', ' ')) + (n.thread_id === THREAD ? ' · asked on the phone' : '') + '</div></summary>' +
         '<div class="cbody">' + (CFULL[n.id] ? noteBody(CFULL[n.id]) : '<div class="note"><span class="spin"></span>Loading…</div>') + '</div></details>';
     }).join('');
@@ -538,7 +613,7 @@
     return install +
       '<a class="mrow" href="#/more/classics"><span>Classics</span><em>most-cited finance papers ›</em></a>' +
       '<a class="mrow" href="#/more/add"><span>Add a paper</span><em>DOI or arXiv ›</em></a>' +
-      '<a class="mrow" href="#/more/routine"><span>Offline council key</span><em>for the routine ›</em></a>' +
+      '<a class="mrow" href="#/more/routine"><span>Background routine key</span><em>for the routine ›</em></a>' +
       '<a class="mrow" href="/?desktop=1" data-desktop="1"><span>Archive, map and the rest</span><em>full site ↗</em></a>' +
       '<div class="sec">Theme</div>' + segBar([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], themeNow(), 'th') +
       '<div class="sec">Account</div>' +
@@ -581,7 +656,7 @@
       api('/api/routine-key').then(function (j) { KEYS = { list: Array.isArray(j) ? j : [] }; },
         function (e) { KEYS = { list: [], err: errMsg(e) }; }).then(function () { if (TAB === 'more') renderTab('more'); });
     }
-    return backRow() + '<div class="note">A scheduled Claude Code routine answers queued council questions while you are offline. ' +
+    return backRow() + '<div class="note">A scheduled Claude Code routine answers what you run in the background, on your Claude plan, while you are offline. ' +
       'It needs a key to reach the archive: create one and paste it into the routine’s environment as <b>QD_ROUTINE_KEY</b>. ' +
       'The key is shown once and lasts 90 days.</div>' +
       (KEY_NEW ? '<div class="card"><b>New key (copied):</b><div class="key">' + esc(KEY_NEW) + '</div></div>' : '') +
@@ -640,7 +715,7 @@
       (x.url ? '<a class="btn primary" href="' + esc(x.url) + '" target="_blank" rel="noopener">Open paper</a>' : '') +
       (pdf ? '<a class="btn" href="' + esc(pdf) + '" target="_blank" rel="noopener">PDF</a>' : '') +
       (navigator.share && x.url ? '<button class="btn" data-act="share">Share</button>' : '') +
-      '<button class="btn" data-act="askabout">Ask Claude</button>' +
+      '<button class="btn" data-act="askabout">Explain (background)</button>' +
       (canAdd ? '<button class="btn" data-add="' + esc(x.uid) + '">+ Add to archive</button>' : '') +
       '</div>' +
       (x.summary ? '<p class="lede">' + esc(x.summary) + '</p>' : '') +
@@ -837,21 +912,17 @@
       else if (a === 'retry') { LAZY[el.getAttribute('data-lazy')] = null; renderTab(TAB); }
       else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; renderTab('today'); }
       else if (a === 'outside') runOutside();
-      else if (a === 'claude') openInClaude(q, ASK_MODE);
+      else if (a === 'claude') { ev.preventDefault(); openInClaude(q, ASK_MODE); }
       else if (a === 'council') {
+        ev.preventDefault();
         q = String(q || '').trim();
         if (!q) { toast('Type a question first.'); return; }
         copy('/council [thread:' + THREAD + '] ' + q);
         window.open('https://claude.ai/code', '_blank', 'noopener');
         toast('Copied /council. Paste it into a Claude Code session on the quant-digest repo; the verdict is saved here.', 7000);
       }
-      else if (a === 'queue') {
-        q = String(q || '').trim();
-        if (!q) { toast('Type a question first.'); return; }
-        el.disabled = true;
-        api('/api/council', { json: { question: q, thread_id: THREAD } }).then(function () {
-          DRAFT = ''; store.set('qd_m_draft', ''); toast('Queued. The routine answers it on its next run.'); loadCouncil(true);
-        }).catch(function (e) { el.disabled = false; toast('Could not queue: ' + errMsg(e), 6000); });
+      else if (a === 'bg') {
+        runInBackground(q, ASK_MODE, el).then(function (ok) { if (ok) { DRAFT = ''; store.set('qd_m_draft', ''); if ($('askq')) $('askq').value = ''; } });
       }
       else if (a === 'addid') {
         var raw = $('addid').value, id = normId(raw);
@@ -870,8 +941,8 @@
       }
       else if (a === 'askabout') {
         var p = BYUID[PAPER_UID]; if (!p) return;
-        openInClaude('Explain the paper "' + p.title + '"' + (p.uid && !/^[ut]:/.test(p.uid) ? ' (uid ' + p.uid + ')' : '') +
-          (p.url ? ', ' + p.url : '') + ': the question, the method and data, the main result, how robust it looks, and how a systematic macro desk could use it.', 'analyse');
+        runInBackground('Explain the paper "' + p.title + '"' + (p.uid && !/^[ut]:/.test(p.uid) ? ' (uid ' + p.uid + ')' : '') +
+          (p.url ? ', ' + p.url : ''), 'explain', el);
       }
       return;
     }
@@ -910,6 +981,7 @@
   // Opening the app after a while away fetches a fresh feed.
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && Date.now() - FEED_AT > 30 * 60e3) loadFeed();
+    if (document.visibilityState === 'visible' && TAB === 'ask' && (CSTALE || busy(CIDX && CIDX.queue))) loadCouncil(true);
   });
 
   persistSaved();

@@ -381,6 +381,8 @@ table.cot td.p{width:26%}
 .askmode button+button{border-left:1px solid var(--line)}
 .askmode button:hover:not(.on){color:var(--accent)}
 .askmode button.on{background:var(--ink);color:var(--panel)}
+.askbgstat{font-size:13px;margin:6px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}
+.askbgstat.ok{border-color:#2e7d4f;color:#2e7d4f}.askbgstat.warn{border-color:#b7791f;color:#8a5a12}.askbgstat.err{border-color:#c0392b;color:#c0392b}
 .askbox button.askclaude{background:var(--panel);color:var(--accent);border:1px solid var(--line)}
 .councils{margin:14px 0}
 .cnote,.cmore{border:1px solid var(--line);border-radius:8px;background:var(--panel);margin:8px 0;padding:10px 14px}
@@ -2655,7 +2657,7 @@ async function doAsk(q,force){
 }
 function askSubmit(){
   const el=$('askq');const q=el.value;
-  if(askMode()==='litreview'){openInClaude(q);return;}
+  if(askMode()==='litreview'){queueAsk(q,el);return;}
   el.value='';doAsk(q);
 }
 // OPEN IN CLAUDE. The site cannot use a Claude plan -- only an API key, billed
@@ -2686,17 +2688,28 @@ function runCouncilInCode(q){
   window.open('https://claude.ai/code','_blank','noopener');
   toast('Copied /council — paste it into a Claude Code session on the quant-digest repo. The verdict appears here when it finishes.');
 }
+let COUNCIL_SIG='',COUNCIL_POLL=0,COUNCIL_STALE=false;
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&VIEW==='ask'&&COUNCIL_STALE)loadCouncilIdx(true);});
 let COUNCIL_IDX=null;const COUNCIL_FULL={};
 function loadCouncilIdx(force){
-  if(COUNCIL_IDX&&!force)return;
-  COUNCIL_IDX=COUNCIL_IDX||[];
+  if(COUNCIL_IDX&&!force&&!COUNCIL_STALE)return;
+  COUNCIL_STALE=false;COUNCIL_IDX=COUNCIL_IDX||[];
   const get=(u,k)=>fetch(u).then(r=>r.ok?r.json():{}).then(j=>j[k]||[]).catch(()=>[]);
   Promise.all([get('/api/council','notes'),get('/api/council?queue=1','queue'),get('/api/council?candidates=1','candidates'),
     fetch('/api/routine-key').then(r=>r.ok?r.json():[]).catch(()=>[])]).then(([n,q,c,k])=>{
     COUNCIL_IDX=n;COUNCIL_Q=q;COUNCIL_CANDS=c;ROUTINE_KEYS=Array.isArray(k)?k:[];
-    if(VIEW==='ask'&&(askMode()==='council'||askMode()==='litreview'))renderAsk();
+    const sig=JSON.stringify([n.map(x=>x.id),q.map(x=>x.id+x.status)]);
+    const changed=sig!==COUNCIL_SIG;COUNCIL_SIG=sig;
+    if(VIEW==='ask'&&changed){const ta=$('askq'),v=ta?ta.value:'';renderAsk();const t2=$('askq');if(t2&&v)t2.value=v;}
+    // while something runs in the background, look again every minute so
+    // queued -> running -> done shows without a reload
+    clearTimeout(COUNCIL_POLL);
+    if(q.some(r=>r.status==='queued'||r.status==='running'))
+      COUNCIL_POLL=setTimeout(()=>{if(VIEW==='ask'&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
   });
 }
+const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain'};
+const bgTag=m=>BG_LABEL[m]||'Council';
 function councilNoteBody(n){
   const sp=(n.specialists||[]).map(x=>`<details class="crole"><summary>${esc(x.role)}</summary>
     <div class="ctext">${esc(x.answer)}</div>${x.rebuttal?`<div class="creb"><b>Rebuttal</b><div class="ctext">${esc(x.rebuttal)}</div></div>`:''}</details>`).join('');
@@ -2705,22 +2718,21 @@ function councilNoteBody(n){
 }
 function councilCard(n){
   const d=String(n.at||'').slice(0,16).replace('T',' ');
-  return `<details class="cnote" data-cid="${esc(n.id)}"><summary><span class="ctag">/council</span> ${esc(n.question)} <span class="cdate">${esc(d)}</span></summary>
+  return `<details class="cnote" data-cid="${esc(n.id)}"><summary><span class="ctag">${esc(bgTag(n.mode))}</span> ${esc(n.question)} <span class="cdate">${esc(d)}</span></summary>
     <div class="cbody">${COUNCIL_FULL[n.id]?councilNoteBody(COUNCIL_FULL[n.id]):'Loading…'}</div></details>`;
 }
 function savedCouncilsBlock(){
-  const m=askMode();
-  if(m!=='council'&&m!=='litreview')return '';
   loadCouncilIdx();
   const cands=candidatesBlock();
-  if(m==='litreview')return cands?`<div class="councils">${cands}</div>`:'';
   const mine=COUNCIL_IDX.filter(n=>n.thread_id===CHAT_ID);
   const rest=COUNCIL_IDX.filter(n=>n.thread_id!==CHAT_ID);
-  const waiting=(COUNCIL_Q||[]).filter(r=>(r.status==='queued'||r.status==='running')&&(r.thread_id===CHAT_ID||!r.thread_id));
-  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running':'queued'}</span> ${esc(r.question)}
-    <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
-  return `<div class="councils">${wq}${mine.map(councilCard).join('')}
-    ${rest.length?`<details class="cmore"><summary>Saved councils from Claude Code (${rest.length})</summary>${rest.map(councilCard).join('')}</details>`:''}
+  const waiting=(COUNCIL_Q||[]).filter(r=>r.status==='queued'||r.status==='running');
+  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> <span class="ctag">${esc(bgTag(r.mode))}</span> ${esc(r.question)}
+    <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}${r.thread_id==='phone'?' · from the phone':''}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
+  const nokey=waiting.length&&ROUTINE_KEYS&&!ROUTINE_KEYS.length
+    ?'<div class="cwhy">No background routine is set up yet, so these wait until one is (see <b>Background routine key</b> below).</div>':'';
+  return `<div class="councils">${wq}${nokey}${mine.map(councilCard).join('')}
+    ${rest.length?`<details class="cmore"><summary>Earlier background answers (${rest.length})</summary>${rest.map(councilCard).join('')}</details>`:''}
     ${cands}${routineKeyBlock()}</div>`;
 }
 // Papers the agents found OUTSIDE the archive and proposed (connector tool
@@ -2737,20 +2749,31 @@ function candidatesBlock(){
 }
 let ROUTINE_KEYS=null,ROUTINE_NEW='';
 function routineKeyBlock(){
-  return `<details class="cmore" id="rkeys"${ROUTINE_NEW?' open':''}><summary>Offline council: routine key</summary>
-    <div class="cwhy">A scheduled Claude Code routine answers queued questions while you are offline. It needs a key to reach the archive: create one here and paste it into the routine environment as QD_ROUTINE_KEY. Shown once; valid 90 days.</div>
+  return `<details class="cmore" id="rkeys"${ROUTINE_NEW?' open':''}><summary>Background routine key</summary>
+    <div class="cwhy">A scheduled Claude Code routine answers the requests you run in the background, on your Claude plan, while you are offline. It needs a key to reach the archive: create one here and paste it into the routine environment as QD_ROUTINE_KEY. Shown once; valid 90 days.</div>
     ${ROUTINE_NEW?`<div class="rkey"><code>${esc(ROUTINE_NEW)}</code></div>`:''}
     ${(ROUTINE_KEYS||[]).map(k=>`<div class="cqueued">${esc(k.label)} <span class="cdate">created ${esc(String(k.created).slice(0,10))} · expires ${esc(new Date(k.exp*1000).toISOString().slice(0,10))}</span> <button class="cdel" data-rkrevoke="${esc(k.id)}">revoke</button></div>`).join('')}
     <button class="cdel" id="rknew">Create a routine key</button></details>`;
 }
 let COUNCIL_Q=null,COUNCIL_CANDS=null;
-function queueCouncil(q,el){
+// RUN IN BACKGROUND: the request goes to the private queue (/api/council) and
+// the scheduled routine (.claude/commands/council-queue.md) answers it on the
+// owner's Claude plan; the answer is saved back and shows in this tab.
+// The outcome stays on the page under the box (ASK_BG), not only in a toast.
+let ASK_BG=null;
+const askBgHtml=()=>ASK_BG?`<div id="askbgstat" class="askbgstat ${ASK_BG.k}" role="status">${esc(ASK_BG.t)}</div>`:'<div id="askbgstat" hidden></div>';
+function setAskBg(k,t){ASK_BG=k?{k,t}:null;const n=$('askbgstat');if(n)n.outerHTML=askBgHtml();if(k&&k!=='busy')toast(t);}
+function queueAsk(q,el,mode){
   q=String(q||'').trim();
-  if(!q){toast('Type a question first.');return;}
-  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID})})
-    .then(r=>r.json().then(j=>{if(!r.ok)throw new Error(j.error||r.status);return j;}))
-    .then(()=>{if(el)el.value='';toast('Queued — the routine answers it on its next run, and the verdict appears here.');loadCouncilIdx(true);})
-    .catch(e=>toast('Could not queue: '+String(e.message||e).slice(0,120)));
+  if(!q){setAskBg('err','Type a question first.');return;}
+  mode=mode||askMode();
+  setAskBg('busy','Sending it to the queue…');
+  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID,mode:mode}),signal:AbortSignal.timeout?AbortSignal.timeout(20000):undefined})
+    .then(r=>r.text().then(t=>{let j;try{j=JSON.parse(t);}catch(e){j={error:(r.redirected?'signed out — reload the page to sign in again':t.slice(0,120))};}
+      if(!r.ok||!j.id)throw new Error((j.error||('HTTP '+r.status))+(r.ok?'':' (HTTP '+r.status+')'));return j;}))
+    .then(j=>{if(el)el.value='';setAskBg(j.started?'ok':'warn',j.started?'Started — Claude is working on it now. The answer appears here in a few minutes; you can close this page.'
+      :'Queued, but Claude was not started ('+(j.start_note||'unknown reason')+'). The hourly run picks it up.');loadCouncilIdx(true);})
+    .catch(e=>setAskBg('err','Not sent: '+String(e.message||e).slice(0,220)));
 }
 function wireCouncilNotes(){
   document.querySelectorAll('.cnote').forEach(d=>d.ontoggle=()=>{
@@ -3305,7 +3328,7 @@ function renderAsk(notice){
       <button data-mode2="council" class="${askMode()==='council'?'on':''}"
         title="A position, challenged on evidence and on implementation, then reconciled — four model calls, slower">Council</button>
       <button data-mode2="litreview" class="${askMode()==='litreview'?'on':''}"
-        title="A ranked, themed reading list from the archive, with gaps — runs in claude.ai through your connector">Lit review</button>
+        title="A ranked, themed reading list from the archive, with gaps — runs in the background on your Claude plan">Lit review</button>
     </div>
     <div class="askbox"><textarea id="askq" rows="2" placeholder="${
       askMode()==='build'
@@ -3318,15 +3341,14 @@ function renderAsk(notice){
         : (turns.length?'Follow up — it remembers this conversation'
                        :'Ask anything about the archive — e.g. what does the evidence say about trend decay?')
     }"></textarea>
-      <button id="asksend" ${asking?'disabled':''}>${asking?'…':(askMode()==='litreview'?'Open in Claude':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
-      ${askMode()==='litreview'?'':'<button id="askclaude" class="askclaude" title="Run this in claude.ai instead, through your Quant Digest connector — no API cost">Open in Claude</button>'}
-      ${askMode()==='council'?'<button id="askcouncil" class="askclaude" title="Five independent subagents in Claude Code — copies /council with this question; the result comes back here">Run /council</button><button id="askqueue" class="askclaude" title="Leave it for the scheduled routine — you can be offline; the verdict appears here after its next run">Queue it</button>':''}</div>
-    ${askMode()==='litreview'?'<div class="outtog">Runs in claude.ai on your plan: it searches this archive through your Quant Digest connector. The answer stays in claude.ai.</div>':''}
+      <button id="asksend" ${asking?'disabled':''}>${asking?'…':(askMode()==='litreview'?'Run in background':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
+      ${askMode()==='litreview'?'':'<button id="askbg" class="askclaude" title="Claude answers it on your plan through the scheduled routine, with full archive access — no API cost, you can close the page; the answer appears here">Run in background</button>'}</div>
+    <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Claude starts on it within about a minute and the answer appears here. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' · <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>${askBgHtml()}
     ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
-  const oc=$('askclaude');if(oc)oc.onclick=()=>{const el=$('askq');openInClaude(el.value);};
-  const occ=$('askcouncil');if(occ)occ.onclick=()=>{const el=$('askq');runCouncilInCode(el.value);};
-  const oq=$('askqueue');if(oq)oq.onclick=()=>{const el=$('askq');queueCouncil(el.value,el);};
+  const oc=$('askclaude');if(oc)oc.onclick=e=>{e.preventDefault();const el=$('askq');openInClaude(el.value);};
+  const occ=$('askcouncil');if(occ)occ.onclick=e=>{e.preventDefault();const el=$('askq');runCouncilInCode(el.value);};
+  const oq=$('askbg');if(oq)oq.onclick=()=>{const el=$('askq');queueAsk(el.value,el);};
   wireCouncilNotes();
   document.querySelectorAll('[data-mode2]').forEach(b=>b.onclick=()=>setAskMode(b.dataset.mode2));
   const ta=$('askq');

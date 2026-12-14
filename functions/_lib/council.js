@@ -17,24 +17,29 @@ const MAX_FIELD = 24000;        // one role's answer, or the verdict
 const MAX_TOTAL = 160000;       // the whole note
 
 const str = (v, n) => String(v == null ? "" : v).slice(0, n);
+// What a queued request asks for. council = five subagents (/council); the
+// rest are one agent answering from the archive (see council-queue.md).
+export const MODES = ["council", "analyse", "litreview", "build", "explain"];
+const modeOf = (m) => (MODES.includes(String(m || "")) ? String(m) : "council");
 
 export function cleanNote(a) {
   const question = str(a.question, 1000).trim();
   if (!question) throw new Error("question is required");
   const verdict = str(a.verdict, MAX_FIELD).trim();
   if (!verdict) throw new Error("verdict is required");
+  const mode = modeOf(a.mode);
   const sp = Array.isArray(a.specialists) ? a.specialists.slice(0, 6) : [];
   const specialists = sp.map((x) => ({
     role: str(x && x.role, 60).trim(),
     answer: str(x && x.answer, MAX_FIELD),
     rebuttal: str(x && x.rebuttal, MAX_FIELD),
   })).filter((x) => x.role && x.answer.trim());
-  if (!specialists.length) throw new Error("specialists must hold at least one {role, answer}");
+  if (mode === "council" && !specialists.length) throw new Error("specialists must hold at least one {role, answer}");
   const t = str(a.thread_id, 64).trim();
   const thread_id = /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "";
   const cited_uids = (Array.isArray(a.cited_uids) ? a.cited_uids : [])
     .map((u) => str(u, 200).trim()).filter(Boolean).slice(0, 150);
-  const note = { question, thread_id, specialists, verdict, cited_uids };
+  const note = { question, thread_id, mode, specialists, verdict, cited_uids };
   if (JSON.stringify(note).length > MAX_TOTAL) {
     throw new Error(`the note is over ${MAX_TOTAL / 1000} KB; shorten the answers`);
   }
@@ -53,7 +58,7 @@ export async function saveCouncil(env, a) {
   // KV has no transactions; two saves in the same second can drop one index
   // entry. The note itself is still stored and readable by id.
   const idx = await readIndex(env);
-  idx.unshift({ id, at, question: note.question.slice(0, 200), thread_id: note.thread_id });
+  idx.unshift({ id, at, question: note.question.slice(0, 200), thread_id: note.thread_id, mode: note.mode });
   await env.SAVED_PAPERS.put(IDX, JSON.stringify(idx.slice(0, MAX_INDEX)));
   const rid = str(a && a.request_id, 40);
   if (rid) await finishRequest(env, rid, id);
@@ -102,7 +107,7 @@ export async function enqueue(env, a) {
     throw new Error(`${MAX_PENDING} questions are already waiting; let the routine catch up`);
   }
   const r = { id: "q" + Date.now().toString(36) + crypto.randomUUID().slice(0, 4), at: new Date().toISOString(),
-    question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", status: "queued" };
+    question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", mode: modeOf(a.mode), status: "queued" };
   q.push(r);
   await writeList(env, QUEUE, q.slice(-100));
   return r;
@@ -118,7 +123,7 @@ export async function claimNext(env) {
   if (!r) return { request: null, note: "the queue is empty" };
   r.status = "running"; r.claimed_at = new Date(now).toISOString();
   await writeList(env, QUEUE, q);
-  return { request: { request_id: r.id, question: r.question, thread_id: r.thread_id } };
+  return { request: { request_id: r.id, question: r.question, thread_id: r.thread_id, mode: modeOf(r.mode) } };
 }
 
 async function finishRequest(env, rid, noteId) {
@@ -127,6 +132,51 @@ async function finishRequest(env, rid, noteId) {
   if (!r) return;
   r.status = "done"; r.note_id = noteId; r.done_at = new Date().toISOString();
   await writeList(env, QUEUE, q);
+}
+
+// ---- fire on press ----------------------------------------------------------
+// Starts the routine through its API trigger (Claude Code cloud scheduled
+// tasks: POST .../v1/claude_code/routines/<trig_id>/fire with the task's own
+// token). The URL and token are Cloudflare secrets, ROUTINE_FIRE_URL and
+// ROUTINE_FIRE_TOKEN: never in the page or the repo. The token can only start
+// that one routine. Fires are capped at 30 an hour per routine, and a run
+// works through the queue until it is empty, so a press does not start a
+// second run while one is starting (FIRE_GAP_MS) or still working (a request
+// claimed in the last BUSY_MS). Anything left over goes to the hourly run.
+const FIRED = "council:fired_at";
+const FIRE_GAP_MS = 3 * 60 * 1000;
+const BUSY_MS = 45 * 60 * 1000;
+const FIRE_HOST = "api.anthropic.com";
+
+export async function fireRoutine(env, why) {
+  const url = String(env.ROUTINE_FIRE_URL || "").trim(), token = String(env.ROUTINE_FIRE_TOKEN || "").trim();
+  if (!url || !token) return { fired: false, reason: "not set up" };
+  let u;
+  try { u = new URL(url); } catch (e) { return { fired: false, reason: "bad ROUTINE_FIRE_URL" }; }
+  if (u.protocol !== "https:" || u.hostname !== FIRE_HOST || !/\/fire$/.test(u.pathname)) {
+    return { fired: false, reason: "ROUTINE_FIRE_URL must be the routine's https://" + FIRE_HOST + "/.../fire URL" };
+  }
+  const last = Number((await env.SAVED_PAPERS.get(FIRED)) || 0);
+  if (Date.now() - last < FIRE_GAP_MS) return { fired: false, reason: "already started", started: true };
+  const q = await readList(env, QUEUE);
+  if (q.some((x) => x.status === "running" && Date.now() - Date.parse(x.claimed_at || 0) < BUSY_MS)) {
+    return { fired: false, reason: "a run is already working through the queue", started: true };
+  }
+  await env.SAVED_PAPERS.put(FIRED, String(Date.now()));
+  try {
+    const r = await fetch(u.toString(), { method: "POST", headers: {
+      authorization: "Bearer " + token, "anthropic-version": "2026-10-21", "content-type": "application/json" },
+      body: JSON.stringify({ text: "Fired by the site: " + String(why || "a request was queued").slice(0, 200) }),
+      signal: AbortSignal.timeout(10000) });
+    // never echo the reply: it names the session, and errors could echo headers
+    if (r.ok) return { fired: true, started: true };
+    if (r.status !== 429) await env.SAVED_PAPERS.delete(FIRED);
+    return { fired: false, reason: r.status === 429 ? "routine start limit reached"
+      : r.status === 401 || r.status === 403 ? "the trigger token was refused" : "trigger returned " + r.status };
+  } catch (e) {
+    await env.SAVED_PAPERS.delete(FIRED);
+    return { fired: false, reason: "trigger unreachable" };
+  }
 }
 
 export async function dropRequest(env, rid) {
