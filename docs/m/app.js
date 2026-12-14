@@ -1,10 +1,18 @@
-// The phone site. Reads /m/feed.json (a trimmed recent window written by
-// portal.build), keeps Saved in the same localStorage key and /api/saved store
-// as the desktop portal so a star on the phone shows up at the desk, and asks
-// /api/msearch for whole-archive keyword search. Nothing here calls a model.
+// The phone app. Five tabs (Today, Search, Ask, Saved, More), each its own
+// scroll container so a tab keeps its place; a paper view that slides in and
+// swipes back; saved papers kept on the phone so they open offline.
+//
+// Data: /m/feed.json (last 30 days, written by portal.build), monthly.json,
+// nber.json and classics.json (lazy, the same files the desktop site reads),
+// /api/msearch (keyword search over the whole archive, no model), /api/ask
+// mode 'outside' (OpenAlex + arXiv lookup, no model) and mode 'ingest' (queues
+// the ingest workflow), /api/council and /api/routine-key (private KV), and
+// /api/saved. Nothing here calls a language model: Ask hands questions to
+// claude.ai or to the offline council queue.
 (function () {
   'use strict';
 
+  // ---------------------------------------------------------------- basics
   var CATS = ['Tier 1 — top journals', 'Tier 2 — field & practitioner journals',
     'Preprints & working papers', 'Practitioner & blogs'];
   var SLEEVE_FALLBACK = {
@@ -13,20 +21,17 @@
     vol_options: 'Vol & options', equity_xs: 'Equity cross-section', microstructure: 'Microstructure'
   };
   var PAGE = 40;
-
-  var FEED = { items: [], sleeves: {} };
-  var BYUID = {};
-  var SAVED = {};
-  var SHOW = {};               // per-view "show more" counters
-  var SHOW_HIDDEN = false;     // reveal off-topic rows in Recent
-  var LAST_Q = '', ARCHIVE_HITS = null, ARCHIVE_MSG = '';
-  var LIST_SCROLL = 0;
+  var THREAD = 'phone';          // council thread for questions asked on the phone
 
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  };
+  var store = {
+    get: function (k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   };
   var day = function (x) { return String(x.seen || x.date || '').slice(0, 10); };
   var catOf = function (x) {
@@ -41,45 +46,142 @@
     var s = j || parts[0] || '';
     return s.replace(/^journal:/, '').replace(/^topic:/, 'topic · ');
   };
+  var FEED = { items: [], sleeves: {} };
   var sleeveLabel = function (k) { return (FEED.sleeves && FEED.sleeves[k]) || SLEEVE_FALLBACK[k] || k; };
   var isPrac = function (x) { return String(x.section) === '4'; };
+  var fmtN = function (n) { return Number(n || 0).toLocaleString('en-GB'); };
+  function fmtDay(iso) {
+    var d = new Date(iso + 'T12:00:00');
+    if (isNaN(d)) return iso;
+    return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  function fmtMonth(ym) {
+    var d = new Date(ym + '-15T12:00:00');
+    return isNaN(d) ? ym : d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  }
+  var toastT = 0;
+  function toast(msg, ms) {
+    var t = $('toast'); t.textContent = msg; t.hidden = false;
+    clearTimeout(toastT); toastT = setTimeout(function () { t.hidden = true; }, ms || 3800);
+  }
+  function copy(text) {
+    try { if (navigator.clipboard) return navigator.clipboard.writeText(text).catch(function () {}); } catch (e) {}
+    return Promise.resolve();
+  }
 
-  // ---- saved (shared with the desktop portal) -------------------------------
-  try { SAVED = JSON.parse(localStorage.getItem('qd_saved_v1') || '{}'); } catch (e) { SAVED = {}; }
+  // ------------------------------------------------------ session and network
+  // The whole site sits behind Cloudflare Access. When the session runs out, a
+  // fetch is redirected to the Access login on another origin, which the
+  // browser reports as a network error (or, for /api/, a 403 from the
+  // middleware). An installed app keeps its own cookies, so this happens there
+  // more often than in the browser. Say so plainly and offer the one fix.
+  var BANNER = '';
+  function banner(kind) {
+    if (BANNER === kind) return;
+    BANNER = kind;
+    var b = $('banner');
+    if (!kind) { b.hidden = true; b.innerHTML = ''; return; }
+    b.innerHTML = kind === 'offline'
+      ? '<span>You are offline. Saved papers still open.</span>'
+      : '<span>Your sign-in has expired, or the site cannot be reached.</span><button type="button" data-act="signin">Sign in again</button>';
+    b.hidden = false;
+  }
+  function signIn() {
+    // A top-level navigation goes through the Access login and comes back here.
+    location.replace('/m/?signin=' + Date.now() + (location.hash || ''));
+  }
+  window.addEventListener('online', function () { if (BANNER === 'offline') banner(''); loadFeed(); });
+  window.addEventListener('offline', function () { banner('offline'); });
+
+  // fetch wrapper: same-origin cookies, JSON out, session problems flagged.
+  function api(url, opts) {
+    opts = opts || {};
+    opts.credentials = 'same-origin';
+    if (opts.json !== undefined) {
+      opts.method = opts.method || 'POST';
+      opts.headers = { 'content-type': 'application/json' };
+      opts.body = JSON.stringify(opts.json);
+      delete opts.json;
+    }
+    return fetch(url, opts).then(function (r) {
+      var ct = r.headers.get('content-type') || '';
+      if (r.type === 'opaqueredirect' || (r.redirected && ct.indexOf('json') < 0)) {
+        banner('session'); throw new Error('signed out');
+      }
+      return r.text().then(function (t) {
+          var j; try { j = JSON.parse(t); } catch (e) { j = r.ok ? { text: t } : { error: t.slice(0, 160) }; }
+          return j;
+        }).then(function (j) {
+          if (r.ok) { if (BANNER === 'session') banner(''); return j; }
+          var msg = String((j && j.error) || ('status ' + r.status));
+          if (r.status === 401 || (r.status === 403 && /expired|token/i.test(msg))) banner('session');
+          var err = new Error(msg); err.status = r.status;
+          if (r.status === 403 && /alias|host|preview/i.test(msg)) err.preview = true;
+          throw err;
+        });
+    }, function () {
+      if (navigator.onLine === false) { banner('offline'); throw new Error('offline'); }
+      banner('session'); throw new Error('signed out');
+    });
+  }
+  var previewMsg = 'This answers only on the main site address, not on a preview link.';
+  function errMsg(e) { return e.preview ? previewMsg : String(e.message || e).slice(0, 160); }
+
+  // ------------------------------------------------------------- papers
+  var BYUID = {};
+  function norm(x) {
+    if (!x) return x;
+    if (!x.uid) x.uid = x.url ? 'u:' + x.url : 't:' + String(x.title || '').slice(0, 80);
+    if (!x.source && x.journal) x.source = 'journal:' + x.journal;
+    if (!x.source && x.venue) x.source = x.venue;
+    if (!x.summary && x.abstract) x.summary = x.abstract;
+    if (!x.date && x.year) x.date = String(x.year);
+    return x;
+  }
+  function remember(x) { norm(x); if (x && x.uid && !BYUID[x.uid]) BYUID[x.uid] = x; return x; }
+
+  // ---- saved: same localStorage key and /api/saved store as the desktop site,
+  // so a star on the phone shows up at the desk. The saved copy is the whole
+  // record, so a saved paper opens with no network at all.
+  var SAVED = store.get('qd_saved_v1', {}) || {};
+  Object.keys(SAVED).forEach(function (k) { var v = SAVED[k]; if (!v || typeof v !== 'object' || !v.title) delete SAVED[k]; });
   function persistSaved() {
-    try { localStorage.setItem('qd_saved_v1', JSON.stringify(SAVED)); } catch (e) {}
-    $('savedN').textContent = Object.keys(SAVED).length;
+    store.set('qd_saved_v1', SAVED);
+    var n = Object.keys(SAVED).length, b = $('savedN');
+    b.textContent = n; b.hidden = !n;
   }
   function pushSaved() {
-    fetch('/api/saved', { method: 'POST', credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' }, body: JSON.stringify(SAVED) }).catch(function () {});
+    api('/api/saved', { json: SAVED }).catch(function () {});
   }
   function pullSaved() {
-    fetch('/api/saved', { credentials: 'same-origin' }).then(function (r) {
-      if (!r.ok) throw new Error(r.status);
-      return r.json();
-    }).then(function (remote) {
-      var k; for (k in remote) if (Object.prototype.hasOwnProperty.call(remote, k)) SAVED[k] = remote[k];
+    api('/api/saved').then(function (remote) {
+      // only real records: a stray non-paper value must not end up in the list
+      var k, v;
+      for (k in remote) {
+        v = remote[k];
+        if (Object.prototype.hasOwnProperty.call(remote, k) && !SAVED[k] && v && typeof v === 'object' && v.title) SAVED[k] = v;
+      }
       persistSaved(); pushSaved();
-      if (view() === 'saved') render();
-    }).catch(function () { /* preview host or offline: this browser's copy still works */ });
+      if (TAB === 'saved') renderTab('saved');
+    }).catch(function () { /* preview host or offline: this phone's copy still works */ });
   }
+  var isSaved = function (x) { return !!(x && x.url && SAVED[x.url]); };
   function toggleSave(uid) {
-    var x = BYUID[uid]; if (!x || !x.url) return;
+    var x = BYUID[uid]; if (!x || !x.url) { toast('This paper has no link to save it by.'); return; }
     if (SAVED[x.url]) delete SAVED[x.url];
     else { var c = {}, k; for (k in x) c[k] = x[k]; c._savedAt = Date.now(); SAVED[x.url] = c; }
     persistSaved(); pushSaved();
+    toast(SAVED[x.url] ? 'Saved — it opens offline too.' : 'Removed from Saved.', 1800);
   }
-  var isSaved = function (x) { return !!(x && x.url && SAVED[x.url]); };
 
-  // ---- rows ------------------------------------------------------------------
-  function remember(x) { if (x && x.uid && !BYUID[x.uid]) BYUID[x.uid] = x; return x; }
+  // ---- rows
   function row(x, lead) {
     remember(x);
     var s = x.score != null ? Math.round(x.score) : null;
     var top = s != null
       ? '<span class="sc" style="color:' + band(s) + '">' + s + '</span>'
-      : '<span class="ntag">' + (isPrac(x) ? 'practitioner' : 'not yet scored') + '</span>';
+      : x.cites ? '<span class="ntag">' + fmtN(x.cites) + ' cites</span>'
+      : '<span class="ntag">' + (isPrac(x) ? 'practitioner' : x._outside ? 'not in archive' : x.wp ? 'NBER ' + esc(x.wp) : 'not scored') + '</span>';
     var cap = [];
     if (x.has_fulltext) cap.push('full text');
     if (x.consensus_n > 1) cap.push(x.consensus_n + '× ' + (x.consensus_agree === false ? 'split' : 'agree'));
@@ -89,77 +191,128 @@
       return '<span class="chip' + ((x.desk_fit || 0) >= 2 ? ' fit' : '') + '">' + esc(sleeveLabel(k)) + '</span>';
     });
     if ((x.desk_fit || 0) >= 2) chips.push('<span class="chip solid">desk ' + x.desk_fit + '/3</span>');
+    if (x.relevance_category === 'off_topic') chips.push('<span class="chip off">low relevance</span>');
+    var who = [src(x), x.year || '', x.authors ? String(x.authors).slice(0, 120) : ''].filter(Boolean);
+    var star = x.url ? '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' +
+      (isSaved(x) ? '★' : '☆') + '</button>' : '';
     return '<div class="row' + (lead ? ' lead' : '') + '" data-uid="' + esc(x.uid) + '">' +
       '<div class="row-top">' + top +
       (cap.length ? '<span class="meta-cap">' + esc(cap.join(' · ')) + '</span>' : '') + watch +
-      '<span class="grow"></span>' +
-      '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' +
-      (isSaved(x) ? '★' : '☆') + '</button></div>' +
+      '<span class="grow"></span>' + star + '</div>' +
       '<div class="t">' + esc(x.title) + '</div>' +
-      '<div class="by"><b>' + esc(src(x)) + '</b>' + (x.authors ? ' · ' + esc(String(x.authors).slice(0, 120)) : '') + '</div>' +
+      (who.length ? '<div class="by"><b>' + esc(who[0]) + '</b>' + (who.length > 1 ? ' · ' + esc(who.slice(1).join(' · ')) : '') + '</div>' : '') +
       (chips.length ? '<div class="chips">' + chips.join('') + '</div>' : '') +
       '</div>';
   }
-  function moreButton(v, shown, total) {
-    return shown < total
-      ? '<button class="more-btn" data-more="' + v + '">Show ' + Math.min(PAGE, total - shown) + ' more · ' + (total - shown) + ' left</button>'
-      : '';
+  function list(items, key, empty) {
+    var limit = SHOW[key] || PAGE;
+    if (!items.length) return '<div class="note">' + empty + '</div>';
+    return items.slice(0, limit).map(function (x) { return row(x); }).join('') +
+      (limit < items.length ? '<button class="more-btn" data-more="' + esc(key) + '">Show ' + Math.min(PAGE, items.length - limit) +
+        ' more · ' + (items.length - limit) + ' left</button>' : '');
   }
+  var SHOW = {};
   var byScore = function (a, b) {
     var sa = a.score == null ? -1 : a.score, sb = b.score == null ? -1 : b.score;
     return sb - sa || day(b).localeCompare(day(a));
   };
   var byDate = function (a, b) { return String(b.date || b.seen || '').localeCompare(String(a.date || a.seen || '')); };
-  function fmtDay(iso) {
-    var d = new Date(iso + 'T12:00:00');
-    if (isNaN(d)) return iso;
-    return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-  }
 
-  // ---- views -----------------------------------------------------------------
-  function viewRecent() {
-    var items = FEED.items;
-    if (!items.length) return '<div class="note">No papers in the feed yet.</div>';
+  // ------------------------------------------------------------- Today
+  var SEGS = [['recent', 'Recent'], ['desk', 'For the desk'], ['watched', 'Watched'],
+    ['prac', 'Practitioners'], ['monthly', 'Monthly'], ['nber', 'NBER']];
+  var SEG = store.get('qd_m_seg', 'recent');
+  var SHOW_HIDDEN = false;
+  var FEED_STATE = 'loading';     // loading | ok | error
+  var LAZY = {};                  // monthly / nber / classics: {state, data}
+  var PICK = store.get('qd_m_pick', {}) || {};
+
+  function lazy(name, then) {
+    var L = LAZY[name];
+    if (L && L.state !== 'error') { if (L.state === 'ok') then(); return; }
+    LAZY[name] = { state: 'loading' };
+    api('/' + name + '.json', { cache: 'no-cache' }).then(function (j) {
+      LAZY[name] = { state: 'ok', data: j }; then();
+    }).catch(function (e) { LAZY[name] = { state: 'error', msg: errMsg(e) }; then(); });
+  }
+  function lazyNote(name) {
+    var L = LAZY[name];
+    if (!L || L.state === 'loading') return '<div class="note"><span class="spin"></span>Loading…</div>';
+    if (L.state === 'error') return '<div class="note">Could not load this list (' + esc(L.msg) + '). <button class="btn small" data-act="retry" data-lazy="' + name + '">Try again</button></div>';
+    return '';
+  }
+  function segBar(segs, cur, attr) {
+    return '<div class="seg" role="tablist">' + segs.map(function (s) {
+      return '<button type="button" role="tab" data-' + attr + '="' + s[0] + '"' + (s[0] === cur ? ' class="on" aria-selected="true"' : '') + '>' + esc(s[1]) + '</button>';
+    }).join('') + '</div>';
+  }
+  function monthPicker(name, keys) {
+    var cur = PICK[name] && keys.indexOf(PICK[name]) >= 0 ? PICK[name] : keys[0];
+    return { cur: cur, html: '<label class="picker">Month<select data-pick="' + name + '">' + keys.map(function (k) {
+      return '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(fmtMonth(k)) + '</option>';
+    }).join('') + '</select></label>' };
+  }
+  function feedNote() {
+    if (FEED_STATE === 'loading') return '<div class="note"><span class="spin"></span>Loading today’s papers…</div>';
+    if (FEED_STATE === 'error') return '<div class="note">Could not load the papers. Saved papers still open offline. ' +
+      '<button class="btn small" data-act="reload">Try again</button></div>';
+    return '';
+  }
+  function viewToday() {
+    var html = segBar(SEGS, SEG, 'seg'), items = FEED.items;
+    if (SEG === 'monthly' || SEG === 'nber') {
+      var L = LAZY[SEG];
+      if (!L || L.state !== 'ok') { lazy(SEG, function () { if (TAB === 'today') renderTab('today'); }); return html + lazyNote(SEG); }
+      var keys = Object.keys(L.data).filter(function (k) { return /^\d{4}-\d{2}$/.test(k) && (L.data[k] || []).length; }).sort().reverse();
+      if (!keys.length) return html + '<div class="note">Nothing here yet.</div>';
+      var p = monthPicker(SEG, keys);
+      var rows = (L.data[p.cur] || []).slice();
+      if (SEG === 'nber') rows.forEach(function (x) { if (!x.source) x.source = 'NBER' + (x.wp ? ' ' + x.wp : ''); });
+      return html + p.html + '<div class="dateline">' + esc(fmtMonth(p.cur)) + ' <span>· ' + rows.length +
+        (SEG === 'monthly' ? ' most-cited new journal papers' : ' NBER finance working papers') + '</span></div>' +
+        list(rows, SEG + ':' + p.cur, 'Nothing for this month.');
+    }
+    if (!items.length) return html + (feedNote() || '<div class="note">No papers in the feed yet.</div>');
+    if (SEG === 'desk') {
+      var g = items.filter(function (x) { return (x.desk_fit || 0) >= 2; })
+        .sort(function (a, b) { return (b.desk_fit || 0) - (a.desk_fit || 0) || byScore(a, b); });
+      return html + '<div class="dateline">Desk fit 2–3 <span>· last ' + (FEED.window_days || 30) + ' days · ' + g.length + '</span></div>' +
+        list(g, 'desk', 'Nothing rated for the desk in this window.');
+    }
+    if (SEG === 'watched') {
+      var w = items.filter(function (x) { return x.watchlist; }).sort(byDate);
+      return html + '<div class="dateline">Watched authors <span>· ' + w.length + '</span></div>' +
+        list(w, 'watched', 'No watched authors in this window.');
+    }
+    if (SEG === 'prac') {
+      var pr = items.filter(isPrac).sort(byDate);
+      return html + '<div class="dateline">Practitioners & blogs <span>· last ' + (FEED.window_days || 30) + ' days · ' + pr.length + '</span></div>' +
+        list(pr, 'prac', 'No practitioner posts in this window.');
+    }
+    // Recent: the last seven days, grouped by tier, best first.
     var latest = items.reduce(function (m, x) { return day(x) > m ? day(x) : m; }, '');
     var cut = new Date(new Date(latest + 'T12:00:00').getTime() - 6 * 864e5).toISOString().slice(0, 10);
     var week = items.filter(function (x) { return day(x) >= cut; });
     var hidden = week.filter(function (x) { return x.relevance_category === 'off_topic'; });
     var shown = SHOW_HIDDEN ? week : week.filter(function (x) { return x.relevance_category !== 'off_topic'; });
-    var html = '<div class="dateline">' + esc(fmtDay(latest)) + ' <span>· last 7 days · ' + shown.length + ' papers' +
+    html += '<div class="dateline">' + esc(fmtDay(latest)) + ' <span>· last 7 days · ' + shown.length + ' papers' +
       (hidden.length ? ' · </span><button data-act="hidden">' + (SHOW_HIDDEN ? 'hide ' : 'show ') + hidden.length +
         ' low-relevance</button>' : '</span>') + '</div>';
     var limit = SHOW.recent || PAGE * 2, n = 0;
     CATS.forEach(function (label, ci) {
-      var g = shown.filter(function (x) { return catOf(x) === ci; }).sort(ci === 3 ? byDate : byScore);
-      if (!g.length || n >= limit) return;
-      var take = g.slice(0, Math.max(0, limit - n)); n += take.length;
-      html += '<div class="group"><span>' + esc(label) + '</span><span>' + g.length + '</span></div>' +
+      var g2 = shown.filter(function (x) { return catOf(x) === ci; }).sort(ci === 3 ? byDate : byScore);
+      if (!g2.length || n >= limit) return;
+      var take = g2.slice(0, Math.max(0, limit - n)); n += take.length;
+      html += '<div class="group"><span>' + esc(label) + '</span><span>' + g2.length + '</span></div>' +
         take.map(function (x, i) { return row(x, ci === 0 && i === 0); }).join('');
     });
-    return html + moreButton('recent', n, shown.length);
+    if (n < shown.length) html += '<button class="more-btn" data-more="recent">Show ' + Math.min(PAGE, shown.length - n) + ' more · ' + (shown.length - n) + ' left</button>';
+    return html;
   }
-  function viewDesk() {
-    var g = FEED.items.filter(function (x) { return (x.desk_fit || 0) >= 2; })
-      .sort(function (a, b) { return (b.desk_fit || 0) - (a.desk_fit || 0) || byScore(a, b); });
-    var limit = SHOW.desk || PAGE;
-    return '<div class="dateline">For the desk <span>· desk fit 2–3 · last ' + (FEED.window_days || 30) + ' days · ' + g.length + '</span></div>' +
-      (g.length ? g.slice(0, limit).map(function (x) { return row(x); }).join('') : '<div class="note">Nothing rated for the desk in this window.</div>') +
-      moreButton('desk', Math.min(limit, g.length), g.length);
-  }
-  function viewWatched() {
-    var g = FEED.items.filter(function (x) { return x.watchlist; }).sort(byDate);
-    var limit = SHOW.watched || PAGE;
-    return '<div class="dateline">Watched authors <span>· ' + g.length + '</span></div>' +
-      (g.length ? g.slice(0, limit).map(function (x) { return row(x); }).join('') : '<div class="note">No watched authors in this window.</div>') +
-      moreButton('watched', Math.min(limit, g.length), g.length);
-  }
-  function viewSaved() {
-    var g = Object.keys(SAVED).map(function (k) { return SAVED[k]; })
-      .sort(function (a, b) { return (b._savedAt || 0) - (a._savedAt || 0); });
-    g.forEach(function (x) { if (!x.uid) x.uid = 'url:' + x.url; remember(x); });
-    return '<div class="dateline">Saved <span>· ' + g.length + ' · shared with the desktop site</span></div>' +
-      (g.length ? g.map(function (x) { return row(x); }).join('') : '<div class="note">Nothing saved yet — tap ☆ on any paper.</div>');
-  }
+
+  // ------------------------------------------------------------- Search
+  var LAST_Q = '', ARCHIVE = null, OUTSIDE = null;   // {state, hits|msg}
+  var QUEUED = store.get('qd_m_queued', {}) || {};
   function localSearch(q) {
     var terms = q.toLowerCase().split(/\s+/).filter(function (t) { return t.length > 1; });
     if (!terms.length) return [];
@@ -169,47 +322,286 @@
     }).sort(byScore).slice(0, 50);
   }
   function viewSearch() {
-    var html = '<form class="sbox" id="sform"><input id="q" type="search" enterkeyhint="search" autocomplete="off" ' +
-      'placeholder="carry, term premium, trend…" value="' + esc(LAST_Q) + '"><button type="submit">Search</button></form>';
-    if (!LAST_Q) return html + '<div class="note">Searches the last ' + (FEED.window_days || 30) + ' days instantly. ' +
-      'Then tap “Search all” for the whole archive (keyword search, no AI).</div>';
+    var html = '<form class="sbox" id="sform" role="search"><input id="q" type="search" enterkeyhint="search" autocomplete="off" ' +
+      'placeholder="carry, term premium, trend…" value="' + esc(LAST_Q) + '" aria-label="Search papers">' +
+      '<button class="btn primary" type="submit">Search</button></form>';
+    if (!LAST_Q) return html + '<div class="note">Searches the last ' + (FEED.window_days || 30) + ' days and the whole archive' +
+      (FEED.n_total ? ' (' + fmtN(FEED.n_total) + ' papers)' : '') + ' by keyword. Then look outside the archive ' +
+      '(OpenAlex and arXiv) and add what is missing. No AI is used here.</div>';
     var hits = localSearch(LAST_Q);
+    var seen = {};
+    hits.forEach(function (x) { seen[x.uid] = 1; });
     html += '<div class="group"><span>Last ' + (FEED.window_days || 30) + ' days</span><span>' + hits.length + '</span></div>' +
       (hits.length ? hits.map(function (x) { return row(x); }).join('') : '<div class="note">No recent match.</div>');
-    if (ARCHIVE_HITS) {
-      html += '<div class="group"><span>Whole archive</span><span>' + ARCHIVE_HITS.length + '</span></div>' +
-        (ARCHIVE_HITS.length ? ARCHIVE_HITS.map(function (x) { return row(x); }).join('') : '<div class="note">No archive match.</div>');
-    } else {
-      html += ARCHIVE_MSG ? '<div class="note">' + esc(ARCHIVE_MSG) + '</div>'
-        : '<button class="more-btn" data-act="archive">Search all ' + (FEED.n_total ? FEED.n_total.toLocaleString('en-GB') + ' ' : '') + 'papers</button>';
+    html += '<div class="group"><span>Whole archive</span><span>' + (ARCHIVE && ARCHIVE.hits ? ARCHIVE.hits.length : '') + '</span></div>';
+    if (!ARCHIVE || ARCHIVE.state === 'loading') html += '<div class="note"><span class="spin"></span>Searching the archive…</div>';
+    else if (ARCHIVE.state === 'error') html += '<div class="note">' + esc(ARCHIVE.msg) + '</div>';
+    else {
+      var ah = ARCHIVE.hits.filter(function (x) { return !seen[x.uid]; });
+      html += ah.length ? ah.map(function (x) { return row(x); }).join('') : '<div class="note">No archive match.</div>';
     }
+    html += '<div class="group"><span>Outside the archive</span><span>' + (OUTSIDE && OUTSIDE.hits ? OUTSIDE.hits.length : '') + '</span></div>';
+    if (!OUTSIDE) html += '<button class="more-btn" data-act="outside">Search OpenAlex and arXiv</button>';
+    else if (OUTSIDE.state === 'loading') html += '<div class="note"><span class="spin"></span>Looking outside…</div>';
+    else if (OUTSIDE.state === 'error') html += '<div class="note">' + esc(OUTSIDE.msg) + '</div>';
+    else html += OUTSIDE.hits.length ? OUTSIDE.hits.map(outsideRow).join('') : '<div class="note">Nothing found outside.</div>';
     return html;
   }
-  function searchArchive() {
-    ARCHIVE_MSG = 'Searching the archive…'; render();
-    fetch('/api/msearch?q=' + encodeURIComponent(LAST_Q), { credentials: 'same-origin' })
-      .then(function (r) {
-        if (r.status === 403) throw new Error('host');
-        if (!r.ok) throw new Error('status ' + r.status);
-        return r.json();
-      }).then(function (j) {
-        ARCHIVE_MSG = '';
-        ARCHIVE_HITS = (j.results || []).map(function (r) {
-          return { uid: r.uid, title: r.title, authors: r.authors, source: r.venue, url: r.url,
-            date: r.date, seen: r.date, score: r.score, relevance_category: r.category, topic: r.topic,
-            sleeves: r.sleeves, summary: r.summary, has_fulltext: r.has_fulltext, _fromArchive: true };
-        });
-        render();
-      }).catch(function (e) {
-        ARCHIVE_HITS = null;
-        ARCHIVE_MSG = String(e.message) === 'host'
-          ? 'Whole-archive search answers only on the main site address, not on a preview link.'
-          : 'Archive search failed (' + e.message + '). If you were away a while, reload to sign in again.';
-        render();
-      });
+  function outsideRow(x) {
+    var q = QUEUED[x.uid];
+    return row(x).replace(/<\/div>$/, '') +
+      '<div class="acts2" style="margin-top:10px"><button class="btn small' + (q ? '' : ' primary') + '" data-add="' + esc(x.uid) + '"' +
+      (q ? ' disabled>Queued' : '>+ Add to archive') + '</button></div></div>';
+  }
+  function runSearch(q) {
+    LAST_Q = q; ARCHIVE = { state: 'loading' }; OUTSIDE = null; SHOW = {};
+    renderTab('search');
+    api('/api/msearch?q=' + encodeURIComponent(q)).then(function (j) {
+      if (q !== LAST_Q) return;
+      ARCHIVE = { state: 'ok', hits: (j.results || []).map(function (r) {
+        return remember({ uid: r.uid, title: r.title, authors: r.authors, source: r.venue, url: r.url,
+          date: r.date, seen: r.date, score: r.score, relevance_category: r.category, topic: r.topic,
+          sleeves: r.sleeves, summary: r.summary, has_fulltext: r.has_fulltext });
+      }) };
+      renderTab('search');
+    }).catch(function (e) {
+      if (q !== LAST_Q) return;
+      ARCHIVE = { state: 'error', msg: e.preview ? 'Whole-archive search answers only on the main site address, not on a preview link.'
+        : 'Archive search failed (' + errMsg(e) + ').' };
+      renderTab('search');
+    });
+  }
+  function runOutside() {
+    var q = LAST_Q; OUTSIDE = { state: 'loading' }; renderTab('search');
+    api('/api/ask', { json: { mode: 'outside', q: q.slice(0, 300) } }).then(function (j) {
+      if (q !== LAST_Q) return;
+      var known = {}; Object.keys(BYUID).forEach(function (k) { known[k.toLowerCase()] = 1; });
+      OUTSIDE = { state: 'ok', hits: (j.hits || []).filter(function (h) { return h.uid && !known[String(h.uid).toLowerCase()]; })
+        .slice(0, 25).map(function (h) { h._outside = true; return remember(h); }) };
+      renderTab('search');
+    }).catch(function (e) {
+      OUTSIDE = { state: 'error', msg: 'Outside search failed (' + errMsg(e) + ').' }; renderTab('search');
+    });
   }
 
-  // ---- paper view ------------------------------------------------------------
+  // Adding is a WRITE to the archive, so the phone does not do it: the Function
+  // dispatches the repo's ingest workflow, which resolves, scores and dedups.
+  function normId(s) {
+    s = String(s || '').trim();
+    var m;
+    if ((m = s.match(/arxiv\.org\/(?:abs|pdf)\/([^?#\s]+?)(?:v\d+)?(?:\.pdf)?$/i))) return 'arxiv:' + m[1];
+    if ((m = s.match(/^arxiv:\s*(\S+)$/i))) return 'arxiv:' + m[1].replace(/v\d+$/, '');
+    if (/^\d{4}\.\d{4,5}(v\d+)?$/.test(s)) return 'arxiv:' + s.replace(/v\d+$/, '');
+    if ((m = s.match(/(?:doi\.org\/|^doi:\s*)(10\.\S+)$/i))) return 'doi:' + m[1].toLowerCase();
+    if (/^10\.\d{4,9}\/\S+$/.test(s)) return 'doi:' + s.toLowerCase();
+    return '';
+  }
+  function addPaper(id, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
+    return api('/api/ask', { json: { mode: 'ingest', ids: [id] } }).then(function () {
+      QUEUED[id] = Date.now(); store.set('qd_m_queued', QUEUED);
+      if (btn) { btn.textContent = 'Queued'; btn.classList.remove('primary'); }
+      toast('Queued — it enters the archive on the next ingest run (a few minutes).');
+      return true;
+    }).catch(function (e) {
+      if (btn) { btn.disabled = false; btn.textContent = '+ Add to archive'; }
+      toast('Could not add: ' + errMsg(e), 6000);
+      return false;
+    });
+  }
+
+  // ------------------------------------------------------------- Ask
+  // The site cannot use a Claude plan -- only an API key, billed per call -- so
+  // Ask hands the question to claude.ai (the Quant Digest connector does the
+  // searching there), to /council in Claude Code, or to the offline queue that
+  // a scheduled routine answers. The prompts match the desktop site's.
+  var CLAUDE_COMMON = [
+    'Use my Quant Digest connector (search_papers, get_paper, get_passages, related_papers) to work from my research archive.',
+    'Search several phrasings before you answer, and read passages from the papers you lean on most.',
+    'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.',
+    'Also search outside the archive with the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
+    'Never add papers yourself: at the end, call suggest_papers once with the [new] papers worth adding (id doi:... or arxiv:..., title, year, why), so I can review them on my site.'];
+  var CLAUDE_TASK = {
+    analyse: 'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
+    council: 'Task: run a research council on the question below with five roles. Round 1, each role states its own view independently, with its own archive searches and cited papers, before reading any other: the Lead Researcher (frames the question, strongest evidence-based case), the Economist (mechanism, risk premium or behavioural story, regime dependence), the Statistician (data snooping, sample length, look-ahead, out-of-sample and post-publication decay) and the Trader (costs, capacity, turnover, crowding, drawdowns, fit with trend and carry). Round 2, each of those four rebuts the others in a short paragraph. Then the Moderator checks the disputed claims in the archive and gives a verdict with confidence, the rulings on each disagreement, open questions and next steps.',
+    build: 'Task: write a research note for building what is described below, as a downloadable Markdown document: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.',
+    litreview: 'Task: a literature review of the topic below, from the archive. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'
+  };
+  var MODES = [['analyse', 'Analyse'], ['council', 'Council'], ['build', 'Build'], ['litreview', 'Lit review']];
+  var MODE_HINT = {
+    analyse: 'Claude answers from your archive with the Quant Digest connector, citing papers.',
+    council: 'Five roles argue it out. In claude.ai it is one model playing five parts; /council in Claude Code runs five separate agents; Queue it lets the scheduled routine answer while you are offline.',
+    build: 'A research note for building it: data, method, pseudocode, validation, traps.',
+    litreview: 'A ranked, themed reading list from the archive, with the gaps.'
+  };
+  var ASK_MODE = store.get('qd_m_askmode', 'analyse');
+  var DRAFT = store.get('qd_m_draft', '');
+  var CIDX = null;               // {notes, queue, cands} or null while loading
+  var CFULL = {};
+  function loadCouncil(force) {
+    if (CIDX && !force) return;
+    if (!CIDX) CIDX = { loading: true, notes: [], queue: [], cands: [] };
+    var get = function (u, k) { return api(u).then(function (j) { return j[k] || []; }); };
+    Promise.all([get('/api/council', 'notes'), get('/api/council?queue=1', 'queue'), get('/api/council?candidates=1', 'candidates')])
+      .then(function (r) { CIDX = { notes: r[0], queue: r[1], cands: r[2] }; },
+        function (e) { CIDX = { notes: [], queue: [], cands: [], err: errMsg(e) }; })
+      .then(function () { if (TAB === 'ask') renderTab('ask'); });
+  }
+  function promptFor(q, mode) {
+    return CLAUDE_COMMON.join(' ') + '\n\n' + (CLAUDE_TASK[mode] || CLAUDE_TASK.analyse) + '\n\n' + q;
+  }
+  function openInClaude(q, mode) {
+    q = String(q || '').trim();
+    if (!q) { toast('Type a question first.'); return; }
+    var p = promptFor(q, mode);
+    copy(p);
+    window.open('https://claude.ai/new?q=' + encodeURIComponent(p), '_blank', 'noopener');
+    toast('Opened Claude. If the box is empty, paste: the prompt is on your clipboard.', 6000);
+  }
+  function viewAsk() {
+    var html = segBar(MODES, ASK_MODE, 'mode') +
+      '<label class="field"><textarea id="askq" rows="4" placeholder="' +
+      (ASK_MODE === 'litreview' ? 'A topic, e.g. time-series momentum in commodities' : 'A question, e.g. does carry survive transaction costs in EM FX?') +
+      '" aria-label="Question">' + esc(DRAFT) + '</textarea></label>' +
+      '<div class="btns"><button class="btn primary" data-act="claude">Open in Claude</button>' +
+      (ASK_MODE === 'council' ? '<button class="btn" data-act="council">Run /council</button><button class="btn" data-act="queue">Queue it</button>' : '') +
+      '</div><div class="hint">' + esc(MODE_HINT[ASK_MODE]) + '</div>';
+    loadCouncil();
+    var C = CIDX || { loading: true, notes: [], queue: [], cands: [] };
+    if (C.err) html += '<div class="note">Could not load councils (' + esc(C.err) + ').</div>';
+    var waiting = C.queue.filter(function (r) { return r.status === 'queued' || r.status === 'running'; });
+    if (waiting.length) {
+      html += '<div class="sec">Waiting for the routine</div>' + waiting.map(function (r) {
+        return '<div class="card"><div class="q"><span class="tag">' + esc(r.status) + '</span>' + esc(r.question) + '</div>' +
+          '<div class="m">' + esc(String(r.at || '').slice(0, 16).replace('T', ' ')) + '</div>' +
+          '<div class="acts2"><button class="btn small danger" data-cdrop="' + esc(r.id) + '">Remove</button></div></div>';
+      }).join('');
+    }
+    if (C.cands.length) {
+      html += '<div class="sec">Suggested papers from outside (' + C.cands.length + ')</div>' + C.cands.map(function (x) {
+        var url = x.url || (/^doi:/i.test(x.id) ? 'https://doi.org/' + x.id.replace(/^doi:/i, '') : 'https://arxiv.org/abs/' + x.id.replace(/^arxiv:/i, ''));
+        return '<div class="card"><div class="q"><a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(x.title || x.id) + '</a></div>' +
+          '<div class="m">' + esc([x.year, x.venue, x.source].filter(Boolean).join(' · ')) + '</div>' +
+          (x.why ? '<div class="why">' + esc(x.why) + '</div>' : '') +
+          '<div class="acts2"><button class="btn small primary" data-cadd="' + esc(x.id) + '">+ Add to archive</button>' +
+          '<button class="btn small" data-cdismiss="' + esc(x.id) + '">Dismiss</button></div></div>';
+      }).join('');
+    }
+    html += '<div class="sec">Saved councils' + (C.notes.length ? ' (' + C.notes.length + ')' : '') + '</div>';
+    if (C.loading) html += '<div class="note"><span class="spin"></span>Loading…</div>';
+    else if (!C.notes.length) html += '<div class="note">None yet. Councils run with /council or by the routine are saved here.</div>';
+    else html += C.notes.map(function (n) {
+      return '<details class="card" data-cid="' + esc(n.id) + '"><summary><div class="q">' + esc(n.question) + '</div>' +
+        '<div class="m">' + esc(String(n.at || '').slice(0, 16).replace('T', ' ')) + (n.thread_id === THREAD ? ' · asked on the phone' : '') + '</div></summary>' +
+        '<div class="cbody">' + (CFULL[n.id] ? noteBody(CFULL[n.id]) : '<div class="note"><span class="spin"></span>Loading…</div>') + '</div></details>';
+    }).join('');
+    return html + '<div class="foot">Nothing on this tab calls an AI model from the site. Answers come from your Claude plan.</div>';
+  }
+  function noteBody(n) {
+    var sp = (n.specialists || []).map(function (x) {
+      return '<details class="crole"><summary>' + esc(x.role) + '</summary><div class="ctext">' + esc(x.answer) + '</div>' +
+        (x.rebuttal ? '<div class="ctext"><b>Rebuttal.</b> ' + esc(x.rebuttal) + '</div>' : '') + '</details>';
+    }).join('');
+    return '<div class="ctext">' + esc(n.verdict) + '</div>' + sp +
+      '<div class="acts2"><span class="m" style="flex:1">' + (n.cited_uids || []).length + ' papers cited</span>' +
+      '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
+  }
+
+  // ------------------------------------------------------------- Saved
+  var SAVED_SORT = store.get('qd_m_savedsort', 'new');
+  function viewSaved() {
+    var g = Object.keys(SAVED).map(function (k) { return SAVED[k]; });
+    g.forEach(function (x) { if (!x.uid) x.uid = 'u:' + x.url; remember(x); });
+    g.sort(SAVED_SORT === 'score' ? byScore : function (a, b) { return (b._savedAt || 0) - (a._savedAt || 0); });
+    return segBar([['new', 'Newest saved'], ['score', 'Best score']], SAVED_SORT, 'ssort') +
+      '<div class="dateline">' + g.length + ' saved <span>· on this phone, opens offline · synced with the desktop site</span></div>' +
+      list(g, 'saved', 'Nothing saved yet. Tap ☆ on any paper and it is kept here, readable offline.');
+  }
+
+  // ------------------------------------------------------------- More
+  var CLASSIC_SEG = 'overall', CLASSIC_PICK = '';
+  var KEYS = null, KEY_NEW = '';
+  var INSTALL = null;
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); INSTALL = e; if (TAB === 'more') renderTab('more'); });
+  var standalone = function () {
+    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  };
+  function themeNow() { try { return localStorage.getItem('qd_m_theme') || 'system'; } catch (e) { return 'system'; } }
+  function viewMore(sub) {
+    if (sub === 'classics') return viewClassics();
+    if (sub === 'add') return viewAdd();
+    if (sub === 'routine') return viewRoutine();
+    var ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    var install = standalone() ? '' : INSTALL
+      ? '<button class="mrow" data-act="install"><span>Install the app</span><em>home screen</em></button>'
+      : ios ? '<div class="card">To install: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>' : '';
+    return install +
+      '<a class="mrow" href="#/more/classics"><span>Classics</span><em>most-cited finance papers ›</em></a>' +
+      '<a class="mrow" href="#/more/add"><span>Add a paper</span><em>DOI or arXiv ›</em></a>' +
+      '<a class="mrow" href="#/more/routine"><span>Offline council key</span><em>for the routine ›</em></a>' +
+      '<a class="mrow" href="/?desktop=1" data-desktop="1"><span>Archive, map and the rest</span><em>full site ↗</em></a>' +
+      '<div class="sec">Theme</div>' + segBar([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], themeNow(), 'th') +
+      '<div class="sec">Account</div>' +
+      '<button class="mrow" data-act="signin"><span>Sign in again</span><em>if papers stop loading</em></button>' +
+      '<a class="mrow" href="/?desktop=1" data-desktop="1"><span>Use the desktop site</span><em>remembered</em></a>' +
+      '<div class="foot">' + (FEED.built ? 'Feed built ' + esc(String(FEED.built).replace('T', ' ').slice(0, 16)) + ' UTC · ' +
+        fmtN(FEED.items.length) + ' papers from the last ' + (FEED.window_days || 30) + ' days · ' + fmtN(FEED.n_total) + ' in the archive.' : '') +
+      '<br>Saved papers live on this phone and open offline.</div>';
+  }
+  function backRow() { return '<a class="mrow" href="#/more"><span style="font-size:15px;color:var(--accent)">‹ More</span></a>'; }
+  function viewClassics() {
+    var L = LAZY.classics;
+    if (!L || L.state !== 'ok') { lazy('classics', function () { if (TAB === 'more') renderTab('more'); }); return backRow() + lazyNote('classics'); }
+    var C = L.data, html = backRow() + segBar([['overall', 'All time'], ['modern', 'Modern'], ['topics', 'By topic'], ['journals', 'By journal']], CLASSIC_SEG, 'cseg');
+    var rows;
+    if (CLASSIC_SEG === 'topics' || CLASSIC_SEG === 'journals') {
+      var keys = Object.keys(C[CLASSIC_SEG] || {});
+      if (keys.indexOf(CLASSIC_PICK) < 0) CLASSIC_PICK = keys[0] || '';
+      html += '<label class="picker">' + (CLASSIC_SEG === 'topics' ? 'Topic' : 'Journal') + '<select data-cpick="1">' + keys.map(function (k) {
+        return '<option' + (k === CLASSIC_PICK ? ' selected' : '') + '>' + esc(k) + '</option>';
+      }).join('') + '</select></label>';
+      rows = (C[CLASSIC_SEG] || {})[CLASSIC_PICK] || [];
+    } else rows = C[CLASSIC_SEG] || [];
+    return html + list(rows.slice(), 'classics:' + CLASSIC_SEG + ':' + CLASSIC_PICK, 'Nothing here.');
+  }
+  function viewAdd() {
+    return backRow() + '<label class="field"><input id="addid" type="text" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" ' +
+      'placeholder="10.1111/jofi.12345 or 2503.05966" aria-label="DOI or arXiv id"></label>' +
+      '<div class="btns"><button class="btn primary" data-act="addid">Add to archive</button></div>' +
+      '<div class="hint">A DOI, an arXiv id, or a doi.org / arxiv.org link. It goes through the same resolver and daily scoring as every other paper, and shows up after the next ingest run.</div>' +
+      (Object.keys(QUEUED).length ? '<div class="sec">Added from this phone</div>' + Object.keys(QUEUED)
+        .sort(function (a, b) { return QUEUED[b] - QUEUED[a]; }).slice(0, 20).map(function (k) {
+          return '<div class="card"><div class="q" style="font-size:14px">' + esc(k) + '</div><div class="m">queued ' +
+            esc(new Date(QUEUED[k]).toLocaleString('en-GB')) + '</div></div>';
+        }).join('') : '');
+  }
+  function viewRoutine() {
+    if (!KEYS) {
+      KEYS = { loading: true, list: [] };
+      api('/api/routine-key').then(function (j) { KEYS = { list: Array.isArray(j) ? j : [] }; },
+        function (e) { KEYS = { list: [], err: errMsg(e) }; }).then(function () { if (TAB === 'more') renderTab('more'); });
+    }
+    return backRow() + '<div class="note">A scheduled Claude Code routine answers queued council questions while you are offline. ' +
+      'It needs a key to reach the archive: create one and paste it into the routine’s environment as <b>QD_ROUTINE_KEY</b>. ' +
+      'The key is shown once and lasts 90 days.</div>' +
+      (KEY_NEW ? '<div class="card"><b>New key (copied):</b><div class="key">' + esc(KEY_NEW) + '</div></div>' : '') +
+      (KEYS.loading ? '<div class="note"><span class="spin"></span>Loading…</div>' : '') +
+      (KEYS.err ? '<div class="note">' + esc(KEYS.err) + '</div>' : '') +
+      KEYS.list.map(function (k) {
+        return '<div class="card"><div class="q" style="font-size:15px">' + esc(k.label) + '</div><div class="m">created ' +
+          esc(String(k.created).slice(0, 10)) + ' · expires ' + esc(new Date(k.exp * 1000).toISOString().slice(0, 10)) + '</div>' +
+          '<div class="acts2"><button class="btn small danger" data-rkrevoke="' + esc(k.id) + '">Revoke</button></div></div>';
+      }).join('') +
+      '<div class="btns" style="margin-top:14px"><button class="btn" data-act="rknew">Create a routine key</button></div>';
+  }
+  function applyTheme(t) {
+    if (t === 'system') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = t;
+    // stored as a bare word: index.html reads it before this script loads
+    try { localStorage.setItem('qd_m_theme', t); } catch (e) {}
+  }
+
+  // ------------------------------------------------------------- paper view
   function pdfOf(x) {
     var u = String(x.url || ''), m;
     if (x.pdf_url) return x.pdf_url;
@@ -218,144 +610,315 @@
     if (/\.pdf($|\?)/i.test(u)) return u;
     return '';
   }
-  function bar(label, val, pct) {
-    return '<div class="bar"><span>' + esc(label) + '</span><b>' + esc(val) + '</b><i><u style="width:' +
+  function rbar(label, val, pct) {
+    return '<div class="rbar"><span>' + esc(label) + '</span><b>' + esc(val) + '</b><i><u style="width:' +
       Math.max(0, Math.min(100, pct)) + '%"></u></i></div>';
   }
-  function showPaper(uid) {
-    var x = BYUID[uid];
-    var p = $('paper');
-    if (!x) {
-      p.innerHTML = '<div class="pbar"><button data-act="back">‹ Back</button></div><div class="pbody"><div class="note">' +
-        'That paper is not in the phone feed. Search for it, or open the full site.</div></div>';
-      p.hidden = false; return;
-    }
+  var PAPER_UID = '';
+  function paperHtml(x) {
+    if (!x) return '<div class="pbar"><button data-act="back" aria-label="Back">‹ Back</button></div><div class="pbody"><div class="note">' +
+      'That paper is not loaded on the phone. Search for it, or open the full site.</div></div>';
     var lvl = function (v) { return v == null ? '–' : v + '/3'; };
     var pct = function (v) { return v == null ? '–' : Math.round(v * 100) + '%'; };
     var has = x.generality != null || x.contribution != null || x.testability != null || x.relevance_posterior != null;
-    var rub = has ? bar('Relevance (vs history)', pct(x.relevance_posterior), (x.relevance_posterior || 0) * 100) +
-      bar('Generality', lvl(x.generality), (x.generality || 0) / 3 * 100) +
-      bar('Contribution' + (x.novelty_type && x.novelty_type !== 'none' ? ' (' + x.novelty_type + ')' : ''), lvl(x.contribution), (x.contribution || 0) / 3 * 100) +
-      bar('Testability', lvl(x.testability), (x.testability || 0) / 3 * 100) +
-      bar('Novelty vs history', pct(x.novelty_posterior), (x.novelty_posterior || 0) * 100) +
-      bar('Desk fit', lvl(x.desk_fit), (x.desk_fit || 0) / 3 * 100) : '';
+    var rub = has ? rbar('Relevance (vs history)', pct(x.relevance_posterior), (x.relevance_posterior || 0) * 100) +
+      rbar('Generality', lvl(x.generality), (x.generality || 0) / 3 * 100) +
+      rbar('Contribution' + (x.novelty_type && x.novelty_type !== 'none' ? ' (' + x.novelty_type + ')' : ''), lvl(x.contribution), (x.contribution || 0) / 3 * 100) +
+      rbar('Testability', lvl(x.testability), (x.testability || 0) / 3 * 100) +
+      rbar('Novelty vs history', pct(x.novelty_posterior), (x.novelty_posterior || 0) * 100) +
+      rbar('Desk fit', lvl(x.desk_fit), (x.desk_fit || 0) / 3 * 100) : '';
     var pdf = pdfOf(x);
     var sl = (x.sleeves || []).filter(function (k) { return k !== 'other'; })
       .map(function (k) { return '<span class="chip">' + esc(sleeveLabel(k)) + '</span>'; }).join('');
     var kick = [src(x), String(x.date || x.seen || '').slice(0, 10), x.topic].filter(Boolean).join(' · ');
-    p.innerHTML = '<div class="pbar"><button data-act="back">‹ Back</button>' +
-      '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' + (isSaved(x) ? '★' : '☆') + '</button></div>' +
+    var canAdd = x._outside && x.uid && !QUEUED[x.uid];
+    return '<div class="pbar"><button data-act="back" aria-label="Back">‹ Back</button>' +
+      (x.url ? '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' + (isSaved(x) ? '★' : '☆') + '</button>' : '') + '</div>' +
       '<div class="pbody"><div class="kick">' + esc(kick) + '</div>' +
       '<h1>' + esc(x.title) + '</h1>' + (x.authors ? '<div class="auth">' + esc(x.authors) + '</div>' : '') +
       '<div class="acts">' +
       (x.url ? '<a class="btn primary" href="' + esc(x.url) + '" target="_blank" rel="noopener">Open paper</a>' : '') +
       (pdf ? '<a class="btn" href="' + esc(pdf) + '" target="_blank" rel="noopener">PDF</a>' : '') +
-      '<a class="btn" href="/?desktop=1">Full site</a></div>' +
+      (navigator.share && x.url ? '<button class="btn" data-act="share">Share</button>' : '') +
+      '<button class="btn" data-act="askabout">Ask Claude</button>' +
+      (canAdd ? '<button class="btn" data-add="' + esc(x.uid) + '">+ Add to archive</button>' : '') +
+      '</div>' +
       (x.summary ? '<p class="lede">' + esc(x.summary) + '</p>' : '') +
       (sl ? '<div class="chips" style="margin-top:14px">' + sl + '</div>' : '') +
       (has ? '<div class="rubric-h"><span>Rubric</span><em>' + (x.score != null ? Math.round(x.score) + ' / 100 rating' : 'unrated') + '</em></div>' + rub : '') +
-      '<div class="pfoot">' + (x.score == null ? (isPrac(x) ? 'Practitioner post — listed as-is, not scored.' : 'Not scored yet — it is in the daily scoring queue.')
+      '<div class="pfoot">' + (x._outside ? 'Not in your archive yet. Add it and it is resolved and scored like any other paper.'
+        : x.score == null ? (isPrac(x) ? 'Practitioner post — listed as-is, not scored.' : 'Not scored.')
         : 'Scores are a rubric judgment — skim, don’t trust blindly.') + '</div></div>';
-    p.hidden = false; p.scrollTop = 0;
   }
-
-  // ---- routing ---------------------------------------------------------------
-  function route() { return (location.hash || '#/recent').slice(2); }
-  function view() { var r = route(); return r.indexOf('p/') === 0 ? 'paper' : (r || 'recent'); }
-  var VIEWS = { recent: viewRecent, desk: viewDesk, watched: viewWatched, search: viewSearch, saved: viewSaved };
-  function render() {
-    var r = route();
-    if (r.indexOf('p/') === 0) { showPaper(decodeURIComponent(r.slice(2))); return; }
-    var wasPaper = !$('paper').hidden;
-    $('paper').hidden = true;
-    var v = VIEWS[r] ? r : 'recent';
-    Array.prototype.forEach.call(document.querySelectorAll('#tabs a'), function (a) {
-      a.classList.toggle('on', a.getAttribute('data-v') === v);
+  function openPaper(uid) {
+    PAPER_UID = uid;
+    var p = $('paper');
+    p.innerHTML = paperHtml(BYUID[uid]);
+    p.scrollTop = 0;
+    p.setAttribute('aria-hidden', 'false');
+    p.classList.add('open');
+  }
+  function closePaper() {
+    var p = $('paper');
+    if (!p.classList.contains('open')) return;
+    p.classList.remove('open'); p.setAttribute('aria-hidden', 'true'); p.style.transform = '';
+    PAPER_UID = '';
+  }
+  // swipe back from the left edge, as in a native app
+  (function () {
+    var p = $('paper'), x0 = -1, y0 = 0, dx = 0, live = false;
+    p.addEventListener('touchstart', function (e) {
+      var t = e.touches[0];
+      if (t.clientX > 28) { x0 = -1; return; }
+      x0 = t.clientX; y0 = t.clientY; dx = 0; live = false;
+    }, { passive: true });
+    p.addEventListener('touchmove', function (e) {
+      if (x0 < 0) return;
+      var t = e.touches[0]; dx = t.clientX - x0;
+      if (!live && Math.abs(t.clientY - y0) > Math.abs(dx)) { x0 = -1; return; }
+      if (dx > 6) { live = true; p.classList.add('drag'); p.style.transform = 'translateX(' + dx + 'px)'; }
+    }, { passive: true });
+    p.addEventListener('touchend', function () {
+      if (x0 < 0) return;
+      p.classList.remove('drag');
+      if (live && dx > Math.min(110, window.innerWidth * 0.3)) goBack();
+      else p.style.transform = '';
+      x0 = -1;
     });
-    $('list').innerHTML = VIEWS[v]();
-    if (wasPaper) window.scrollTo(0, LIST_SCROLL);
-    if (v === 'search' && !LAST_Q) { var q = $('q'); if (q) q.focus(); }
+  }());
+  function goBack() {
+    if (history.length > 1 && /^#\/p\//.test(location.hash) && ENTERED_PAPER_IN_APP) history.back();
+    else location.hash = '#/' + TAB + (TAB_SUB[TAB] ? '/' + TAB_SUB[TAB] : '');
   }
-  window.addEventListener('hashchange', render);
+  var ENTERED_PAPER_IN_APP = false;
 
+  // ------------------------------------------------------------- tabs, routing
+  var TITLES = { today: 'Today', search: 'Search', ask: 'Ask', saved: 'Saved', more: 'More' };
+  var VIEWS = { today: viewToday, search: viewSearch, ask: viewAsk, saved: viewSaved, more: function () { return viewMore(TAB_SUB.more); } };
+  var TAB = 'today', TAB_SUB = {};
+  function renderTab(t) {
+    var pane = $('pane-' + t);
+    var y = pane.scrollTop;
+    var active = document.activeElement, keepId = active && pane.contains(active) ? active.id : '';
+    var selS = keepId && active.selectionStart, selE = keepId && active.selectionEnd;
+    pane.innerHTML = '<div class="wrap">' + VIEWS[t]() + '</div>';
+    pane.scrollTop = y;
+    if (keepId && $(keepId)) { var el = $(keepId); el.focus(); try { el.setSelectionRange(selS, selE); } catch (e) {} }
+    if (t === 'ask') wireAsk();
+  }
+  function wireAsk() {
+    var q = $('askq');
+    if (q) q.oninput = function () { DRAFT = q.value; store.set('qd_m_draft', DRAFT); };
+    Array.prototype.forEach.call(document.querySelectorAll('#pane-ask details[data-cid]'), function (d) {
+      d.ontoggle = function () {
+        var id = d.getAttribute('data-cid');
+        if (!d.open || CFULL[id]) return;
+        api('/api/council?id=' + encodeURIComponent(id)).then(function (n) {
+          CFULL[id] = n; d.querySelector('.cbody').innerHTML = noteBody(n);
+        }).catch(function (e) { d.querySelector('.cbody').innerHTML = '<div class="note">Could not load this council (' + esc(errMsg(e)) + ').</div>'; });
+      };
+    });
+  }
+  function subtitle() {
+    if (TAB === 'today') return FEED.built ? 'updated ' + fmtDay(String(FEED.built).slice(0, 10)) : '';
+    if (TAB === 'saved') return Object.keys(SAVED).length + ' papers';
+    if (TAB === 'search') return FEED.n_total ? fmtN(FEED.n_total) + ' in the archive' : '';
+    return '';
+  }
+  function route() {
+    var h = (location.hash || '#/today').slice(2), parts = h.split('/');
+    if (parts[0] === 'p') {
+      var uid = decodeURIComponent(h.slice(2));
+      if (!$('pane-' + TAB).firstChild) showTab(TAB, TAB_SUB[TAB] || '');
+      if (!PAPER_UID || PAPER_UID !== uid) openPaper(uid);
+      return;
+    }
+    closePaper();
+    // old phone-site links (#/recent, #/desk, #/watched) land on Today
+    if (/^(recent|desk|watched)$/.test(parts[0])) { SEG = parts[0]; parts = ['today']; }
+    showTab(TITLES[parts[0]] ? parts[0] : 'today', parts.slice(1).join('/'));
+  }
+  function showTab(t, sub) {
+    var changed = t !== TAB || sub !== (TAB_SUB[t] || '');
+    TAB = t; TAB_SUB[t] = sub;
+    Array.prototype.forEach.call(document.querySelectorAll('.pane'), function (p) { p.hidden = p.getAttribute('data-tab') !== t; });
+    Array.prototype.forEach.call(document.querySelectorAll('#tabbar a'), function (a) {
+      var on = a.getAttribute('data-tab') === t;
+      a.classList.toggle('on', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    });
+    $('barTitle').textContent = TITLES[t];
+    $('barSub').textContent = subtitle();
+    if (changed || !$('pane-' + t).firstChild) { renderTab(t); if (changed && t === 'more') $('pane-more').scrollTop = 0; }
+  }
+  window.addEventListener('hashchange', route);
+
+  // tapping the tab you are on scrolls it to the top, as native apps do
+  $('tabbar').addEventListener('click', function (ev) {
+    var a = ev.target.closest('a[data-tab]'); if (!a) return;
+    var t = a.getAttribute('data-tab');
+    if (t === TAB && !PAPER_UID) {
+      ev.preventDefault();
+      if (TAB_SUB[t]) location.hash = '#/' + t;
+      else $('pane-' + t).scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (PAPER_UID) {
+      ev.preventDefault();
+      location.replace('#/' + t + (TAB_SUB[t] ? '/' + TAB_SUB[t] : ''));
+    }
+  });
+
+  // ------------------------------------------------------------- events
+  function refreshStars(uid) {
+    var on = isSaved(BYUID[uid]);
+    Array.prototype.forEach.call(document.querySelectorAll('[data-star="' + CSS.escape(uid) + '"]'), function (b) {
+      b.classList.toggle('on', on); b.textContent = on ? '★' : '☆';
+    });
+    $('barSub').textContent = subtitle();
+  }
   document.addEventListener('click', function (ev) {
-    var t = ev.target, el;
+    var t = ev.target, el, v;
     if ((el = t.closest('[data-star]'))) {
       ev.preventDefault(); ev.stopPropagation();
-      var uid = el.getAttribute('data-star'); toggleSave(uid);
-      var on = isSaved(BYUID[uid]);
-      Array.prototype.forEach.call(document.querySelectorAll('[data-star="' + CSS.escape(uid) + '"]'), function (b) {
-        b.classList.toggle('on', on); b.textContent = on ? '★' : '☆';
-      });
-      if (view() === 'saved' && !on) render();
+      v = el.getAttribute('data-star'); toggleSave(v); refreshStars(v);
+      if (TAB === 'saved' && !PAPER_UID) renderTab('saved');
       return;
     }
-    if ((el = t.closest('[data-act]'))) {
-      var a = el.getAttribute('data-act');
-      if (a === 'back') { if (history.length > 1) history.back(); else location.hash = '#/recent'; }
-      else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; render(); }
-      else if (a === 'archive') searchArchive();
-      return;
+    if ((el = t.closest('[data-add]'))) {
+      ev.preventDefault(); ev.stopPropagation();
+      addPaper(el.getAttribute('data-add'), el); return;
     }
+    if ((el = t.closest('[data-seg]'))) { SEG = el.getAttribute('data-seg'); store.set('qd_m_seg', SEG); renderTab('today'); $('pane-today').scrollTop = 0; return; }
+    if ((el = t.closest('[data-mode]'))) {
+      var ta = $('askq'); if (ta) { DRAFT = ta.value; store.set('qd_m_draft', DRAFT); }
+      ASK_MODE = el.getAttribute('data-mode'); store.set('qd_m_askmode', ASK_MODE); renderTab('ask'); return;
+    }
+    if ((el = t.closest('[data-ssort]'))) { SAVED_SORT = el.getAttribute('data-ssort'); store.set('qd_m_savedsort', SAVED_SORT); renderTab('saved'); return; }
+    if ((el = t.closest('[data-cseg]'))) { CLASSIC_SEG = el.getAttribute('data-cseg'); renderTab('more'); return; }
+    if ((el = t.closest('[data-th]'))) { applyTheme(el.getAttribute('data-th')); renderTab('more'); return; }
     if ((el = t.closest('[data-more]'))) {
-      var v = el.getAttribute('data-more');
-      SHOW[v] = (SHOW[v] || (v === 'recent' ? PAGE * 2 : PAGE)) + PAGE; render(); return;
+      v = el.getAttribute('data-more');
+      SHOW[v] = (SHOW[v] || (v === 'recent' ? PAGE * 2 : PAGE)) + PAGE; renderTab(TAB); return;
+    }
+    if ((el = t.closest('[data-cdrop]'))) {
+      api('/api/council?request=' + encodeURIComponent(el.getAttribute('data-cdrop')), { method: 'DELETE' })
+        .then(function () { loadCouncil(true); }, function (e) { toast(errMsg(e)); });
+      return;
+    }
+    if ((el = t.closest('[data-cdismiss]'))) {
+      api('/api/council?candidate=' + encodeURIComponent(el.getAttribute('data-cdismiss')), { method: 'DELETE' })
+        .then(function () { loadCouncil(true); }, function (e) { toast(errMsg(e)); });
+      return;
+    }
+    if ((el = t.closest('[data-cadd]'))) {
+      v = el.getAttribute('data-cadd');
+      addPaper(v, el).then(function (ok) {
+        if (ok) api('/api/council?candidate=' + encodeURIComponent(v), { method: 'DELETE' }).then(function () { loadCouncil(true); }, function () {});
+      });
+      return;
+    }
+    if ((el = t.closest('[data-cdel]'))) {
+      if (!confirm('Delete this saved council?')) return;
+      api('/api/council?id=' + encodeURIComponent(el.getAttribute('data-cdel')), { method: 'DELETE' })
+        .then(function () { loadCouncil(true); }, function (e) { toast(errMsg(e)); });
+      return;
+    }
+    if ((el = t.closest('[data-rkrevoke]'))) {
+      if (!confirm('Revoke this routine key? The routine stops working until it gets a new one.')) return;
+      api('/api/routine-key?id=' + encodeURIComponent(el.getAttribute('data-rkrevoke')), { method: 'DELETE' })
+        .then(function () { KEY_NEW = ''; KEYS = null; renderTab('more'); }, function (e) { toast(errMsg(e)); });
+      return;
+    }
+    if ((el = t.closest('[data-desktop]'))) { try { localStorage.setItem('qd_desktop', '1'); } catch (e) {} return; }
+    if ((el = t.closest('[data-act]'))) {
+      var a = el.getAttribute('data-act'), q = $('askq') ? $('askq').value : DRAFT;
+      if (a === 'back') goBack();
+      else if (a === 'signin') signIn();
+      else if (a === 'reload') loadFeed();
+      else if (a === 'retry') { LAZY[el.getAttribute('data-lazy')] = null; renderTab(TAB); }
+      else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; renderTab('today'); }
+      else if (a === 'outside') runOutside();
+      else if (a === 'claude') openInClaude(q, ASK_MODE);
+      else if (a === 'council') {
+        q = String(q || '').trim();
+        if (!q) { toast('Type a question first.'); return; }
+        copy('/council [thread:' + THREAD + '] ' + q);
+        window.open('https://claude.ai/code', '_blank', 'noopener');
+        toast('Copied /council. Paste it into a Claude Code session on the quant-digest repo; the verdict is saved here.', 7000);
+      }
+      else if (a === 'queue') {
+        q = String(q || '').trim();
+        if (!q) { toast('Type a question first.'); return; }
+        el.disabled = true;
+        api('/api/council', { json: { question: q, thread_id: THREAD } }).then(function () {
+          DRAFT = ''; store.set('qd_m_draft', ''); toast('Queued. The routine answers it on its next run.'); loadCouncil(true);
+        }).catch(function (e) { el.disabled = false; toast('Could not queue: ' + errMsg(e), 6000); });
+      }
+      else if (a === 'addid') {
+        var raw = $('addid').value, id = normId(raw);
+        if (!id) { toast('That does not look like a DOI or an arXiv id.'); return; }
+        addPaper(id, el).then(function (ok) { if (ok) { $('addid').value = ''; renderTab('more'); } });
+      }
+      else if (a === 'rknew') {
+        el.disabled = true;
+        api('/api/routine-key', { json: { label: 'council routine' } }).then(function (j) {
+          KEY_NEW = j.key; copy(j.key); KEYS = null; toast('Key created and copied. It is shown only once.'); renderTab('more');
+        }).catch(function (e) { el.disabled = false; toast('Could not create a key: ' + errMsg(e), 6000); });
+      }
+      else if (a === 'install' && INSTALL) { INSTALL.prompt(); INSTALL = null; }
+      else if (a === 'share') {
+        var x = BYUID[PAPER_UID]; if (x) navigator.share({ title: x.title, url: x.url }).catch(function () {});
+      }
+      else if (a === 'askabout') {
+        var p = BYUID[PAPER_UID]; if (!p) return;
+        openInClaude('Explain the paper "' + p.title + '"' + (p.uid && !/^[ut]:/.test(p.uid) ? ' (uid ' + p.uid + ')' : '') +
+          (p.url ? ', ' + p.url : '') + ': the question, the method and data, the main result, how robust it looks, and how a systematic macro desk could use it.', 'analyse');
+      }
+      return;
     }
     if ((el = t.closest('.row'))) {
-      LIST_SCROLL = window.scrollY;
+      ENTERED_PAPER_IN_APP = true;
       location.hash = '#/p/' + encodeURIComponent(el.getAttribute('data-uid'));
-      return;
     }
-    if (t.id === 'moreBtn') { $('sheet').hidden = false; return; }
-    if (t.id === 'sheet') { $('sheet').hidden = true; return; }
+  });
+  document.addEventListener('change', function (ev) {
+    var el = ev.target;
+    if (el.hasAttribute('data-pick')) { PICK[el.getAttribute('data-pick')] = el.value; store.set('qd_m_pick', PICK); renderTab('today'); $('pane-today').scrollTop = 0; }
+    else if (el.hasAttribute('data-cpick')) { CLASSIC_PICK = el.value; renderTab('more'); }
   });
   document.addEventListener('submit', function (ev) {
     if (ev.target.id !== 'sform') return;
     ev.preventDefault();
-    LAST_Q = $('q').value.trim(); ARCHIVE_HITS = null; ARCHIVE_MSG = '';
-    render();
+    var q = $('q').value.trim();
+    if (q) { $('q').blur(); runSearch(q); }
   });
 
-  // "Use the desktop site" is remembered, so a phone that chose it is not
-  // bounced back here by the redirect on the desktop page.
-  Array.prototype.forEach.call(document.querySelectorAll('a[href="/?desktop=1"]'), function (a) {
-    a.addEventListener('click', function () { try { localStorage.setItem('qd_desktop', '1'); } catch (e) {} });
-  });
-
-  // ---- theme -----------------------------------------------------------------
-  function isDark() {
-    var t = document.documentElement.dataset.theme;
-    return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
-  }
-  function paintThemeBtn() { $('themeBtn').textContent = isDark() ? 'Light' : 'Dark'; }
-  $('themeBtn').addEventListener('click', function () {
-    var next = isDark() ? 'light' : 'dark';
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem('qd_m_theme', next); } catch (e) {}
-    paintThemeBtn();
-  });
-  paintThemeBtn();
-
-  // ---- boot ------------------------------------------------------------------
-  persistSaved();
-  render();
-  fetch('/m/feed.json', { credentials: 'same-origin', cache: 'no-cache' })
-    .then(function (r) {
-      if (!r.ok) throw new Error('status ' + r.status);
-      return r.json();
-    }).then(function (j) {
-      FEED = j; BYUID = {};
-      FEED.items.forEach(remember);
-      $('nTotal').textContent = (j.n_total || 0).toLocaleString('en-GB') + ' papers';
-      $('built').textContent = 'Feed built ' + String(j.built || '').replace('T', ' ').slice(0, 16) + ' UTC · ' +
-        FEED.items.length + ' papers from the last ' + (j.window_days || 30) + ' days.';
-      render();
-    }).catch(function (e) {
-      // An expired Access session turns this fetch into a cross-origin login
-      // redirect, which surfaces as a network error rather than a status.
-      $('list').innerHTML = '<div class="note">Could not load the papers (' + esc(e.message) + '). ' +
-        'If you were away a while, <a href="/m/">reload</a> to sign in again.</div>';
+  // ------------------------------------------------------------- boot
+  var FEED_AT = 0;
+  function loadFeed() {
+    if (FEED_STATE !== 'ok') { FEED_STATE = 'loading'; if (TAB === 'today') renderTab('today'); }
+    return api('/m/feed.json', { cache: 'no-cache' }).then(function (j) {
+      FEED = j; FEED_STATE = 'ok'; FEED_AT = Date.now();
+      // the feed's copy of a paper is the freshest, so it replaces any other
+      (FEED.items || []).forEach(function (x) { norm(x); BYUID[x.uid] = x; });
+      $('barSub').textContent = subtitle();
+      renderTab(TAB);
+      if (PAPER_UID && BYUID[PAPER_UID]) $('paper').innerHTML = paperHtml(BYUID[PAPER_UID]);
+    }).catch(function () {
+      if (FEED_STATE !== 'ok') { FEED_STATE = 'error'; renderTab(TAB); }
     });
+  }
+  // Opening the app after a while away fetches a fresh feed.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && Date.now() - FEED_AT > 30 * 60e3) loadFeed();
+  });
+
+  persistSaved();
+  // saved papers are known before the feed arrives, so a #/p/ link to one opens offline
+  Object.keys(SAVED).forEach(function (k) { var x = SAVED[k]; if (!x.uid) x.uid = 'u:' + x.url; remember(x); });
+  if (navigator.onLine === false) banner('offline');
+  if (/[?&]signin=/.test(location.search) && history.replaceState) history.replaceState(null, '', '/m/' + location.hash);
+  route();
+  loadFeed();
   pullSaved();
 
   if ('serviceWorker' in navigator) {
