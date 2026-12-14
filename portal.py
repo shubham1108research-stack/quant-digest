@@ -126,6 +126,42 @@ def _write_mobile_feed(docs, data) -> None:
         json.dumps(feed, separators=(",", ":"), default=str), encoding="utf-8")
 
 
+def _write_weekly(docs, con, data) -> None:
+    """docs/weekly.json: the weekly Macro Quant Digest editions (Weekly tab).
+
+    tools/weekly_digest.py stores each edition in state.db's kv table; this
+    joins every listed paper to its archive record, so the tab shows the
+    archive's score and summary and opens the paper like any other. Gitignored
+    and served behind Access: the editions are the owner's routine output.
+    """
+    import store                                        # noqa: PLC0415
+    try:
+        eds = json.loads(store.kv_get(con, "weekly_digest_editions", "{}") or "{}")
+    except Exception:                                   # noqa: BLE001
+        eds = {}
+    by_uid = {x["uid"]: x for x in data if x.get("uid")}
+    by_url = {x["url"]: x for x in data if x.get("url")}
+    out = []
+    for date in sorted(eds, reverse=True):
+        ed = eds[date]
+        items = []
+        for it in ed.get("items") or []:
+            rec = by_uid.get(it.get("uid") or "") or by_url.get(it.get("url") or "")
+            row = {"section": it.get("section"), "conf": it.get("conf") or "", "id": it.get("id") or "",
+                   "title": it.get("title"), "url": it.get("url"), "in_archive": bool(rec)}
+            if rec:
+                for k in ("uid", "title", "url", "authors", "source", "date", "score",
+                          "summary", "sleeves", "desk_fit", "relevance_category",
+                          "has_fulltext", "section", "tier", "topic"):
+                    if rec.get(k) not in (None, "", []):
+                        row["a_" + k if k == "section" else k] = rec.get(k)
+            items.append(row)
+        out.append({"date": date, "window": ed.get("window") or "",
+                    "headline": ed.get("headline") or "", "items": items})
+    (docs / "weekly.json").write_text(
+        json.dumps({"editions": out}, separators=(",", ":"), default=str), encoding="utf-8")
+
+
 def build(con) -> int:
     data = _export(con)
     docs = pathlib.Path("docs")
@@ -147,6 +183,7 @@ def build(con) -> int:
     (docs / "data.json").write_text(json.dumps(recent, default=str), encoding="utf-8")
     (docs / "archive.json").write_text(json.dumps(data, default=str), encoding="utf-8")
     _write_mobile_feed(docs, data)
+    _write_weekly(docs, con, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
         (docs / "classics.json").write_text("[]", encoding="utf-8")
@@ -879,6 +916,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <button id="t-watched">Watched</button>
       <button id="t-nber">NBER</button>
       <button id="t-monthly">Monthly</button>
+      <button id="t-weekly">Weekly digest</button>
       <button id="t-practitioners">Practitioners</button>
       <button id="t-archive">Archive</button>
       <button id="t-map">Map</button>
@@ -904,6 +942,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <select id="jsel" title="Journal" style="display:none"></select>
       <select id="month" style="display:none"></select>
       <select id="nbermonth" title="NBER month" style="display:none"></select>
+      <select id="wkedition" title="Weekly digest edition" style="display:none"></select>
       <span class="sp"></span>
       <span class="searchwrap"><input id="q" type="search" placeholder="Search…" autocomplete="off"></span>
     </div>
@@ -934,7 +973,7 @@ const SLEEVES=__SLEEVES_JSON__;
 const SLEEVE_LABEL=Object.fromEntries(SLEEVES);
 const PINS_KEY='qd_pins_v1', PIN_MAX=4;
 let SLEEVE='all', PINS=[];
-const BASE_PAPERS=['recent','foryou','watched','nber','monthly','practitioners','archive','map','pmap','pdf'];
+const BASE_PAPERS=['recent','foryou','watched','nber','monthly','weekly','practitioners','archive','map','pmap','pdf'];
 let _toastT=null;
 function toast(msg){
   let el=$('toast');
@@ -3989,6 +4028,51 @@ function renderMonthly(){
   $('view').innerHTML=`<div class="dateline">${esc(label)} <span class="n">· top ${rows.length} · 5-factor composite</span></div>`+
     (rows.length?rows.map((x,i)=>monthlyEntry(x,i+1)).join(''):'<div class="empty">No matches.</div>');
 }
+// WEEKLY DIGEST: the editions of the weekly Macro Quant Digest email (a
+// separate Claude routine), read from the inbox by tools/weekly_digest.py.
+// Every listed paper is joined to its archive record when there is one, so it
+// shows the archive's own score; one that is not held yet gets + Add.
+let WEEKLY=null,weeklyLoading=false;
+const WK_SEC={lead:'Lead',t1:'Tier 1',t2:'Tier 2',t3:'Tier 3',also:'Also noted',card:'Cards'};
+function loadWeekly(cb){
+  if(WEEKLY){cb();return;}
+  if(weeklyLoading)return;
+  weeklyLoading=true;
+  $('view').innerHTML='<div class="empty">Loading the weekly digest…</div>';
+  fetch('weekly.json').then(r=>r.ok?r.json():{editions:[]}).catch(()=>({editions:[]})).then(j=>{
+    WEEKLY=(j&&j.editions)||[];weeklyLoading=false;
+    $('wkedition').innerHTML='';
+    WEEKLY.forEach(e=>$('wkedition').add(new Option('Edition '+e.date+(e.window?' · '+e.window:''),e.date)));
+    WEEKLY.forEach(e=>e.items.forEach(x=>{if(x.in_archive&&x.url&&!ITEM_BY_URL[x.url])ITEM_BY_URL[x.url]=Object.assign({},x,{section:x.a_section});}));
+    if(VIEW==='weekly')cb();
+  });
+}
+function weeklyRow(x){
+  if(x.in_archive)return entry(Object.assign({},x,{section:x.a_section}));
+  const q=x.id&&QUEUED[x.id];
+  return `<div class="entry"><div class="rail"><div class="cap">not in archive</div></div><div class="body">
+    <a class="title" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title||x.url)}</a>
+    <div class="meta">${x.conf?esc(x.conf)+' · ':''}${esc((x.url||'').replace('https://','').split('/')[0])}
+    ${x.id?` · <button class="addbtn${q?' done':''}" data-add="${esc(x.id)}" ${q?'disabled':''}>${q?'queued':'+ Add'}</button>`:''}</div></div></div>`;
+}
+function renderWeekly(){
+  if(!WEEKLY){loadWeekly(renderWeekly);return;}
+  if(!WEEKLY.length){$('view').innerHTML='<div class="empty">No weekly digest editions yet. They are read from the inbox on the next digest run.</div>';return;}
+  const d=$('wkedition').value||WEEKLY[0].date;
+  const e=WEEKLY.find(x=>x.date===d)||WEEKLY[0];
+  const q=$('q').value.toLowerCase().trim();
+  const rows=e.items.filter(x=>!q||((x.title||'')+' '+(x.authors||'')).toLowerCase().includes(q));
+  const have=e.items.filter(x=>x.in_archive).length;
+  let html=`<div class="dateline">Macro Quant Digest · ${esc(e.date)} <span class="n">· ${e.window?esc(e.window)+' · ':''}${e.items.length} papers · ${have} in the archive</span></div>`;
+  if(e.headline)html+=`<div class="empty" style="text-align:left;padding:8px 0 4px">${esc(e.headline)}</div>`;
+  ['lead','t1','t2','t3','card','also'].forEach(sec=>{
+    const g=rows.filter(x=>x.section===sec);
+    if(!g.length)return;
+    html+=`<div class="sechead${sec==='also'?' t2':''}">${WK_SEC[sec]}<span class="cnt">${g.length}</span></div>`+g.map(weeklyRow).join('');
+  });
+  $('view').innerHTML=html;
+  document.querySelectorAll('#view .addbtn:not(.done)').forEach(b=>b.onclick=()=>addPaper(b));
+}
 function classicsGroups(){
   if(Array.isArray(CLASSICS))return{overall:CLASSICS,journals:{},topics:{},modern:[]};
   return{overall:(CLASSICS&&CLASSICS.overall)||[],journals:(CLASSICS&&CLASSICS.journals)||{},
@@ -4042,13 +4126,13 @@ function render(){if(VIEW.slice(0,3)==='sl:'){renderSleeve(VIEW.slice(3));return
   if(VIEW==="map"){renderMap();return;}
   if(VIEW==="pmap"){renderPaperMap();return;}
   if(VIEW==="pdf"){renderPdf();return;}
-  VIEW==="monthly"?renderMonthly():VIEW==="ask"?renderAsk():VIEW==="foryou"?renderForYou():VIEW==="watched"?renderWatched():VIEW==="anchors"?renderAnchors():VIEW==="nber"?renderNBER():VIEW==="recent"?renderRecent():VIEW==="practitioners"?renderPractitioners():VIEW==="archive"?renderArchive():VIEW==="saved"?renderSaved():renderClassics();}
+  VIEW==="weekly"?renderWeekly():VIEW==="monthly"?renderMonthly():VIEW==="ask"?renderAsk():VIEW==="foryou"?renderForYou():VIEW==="watched"?renderWatched():VIEW==="anchors"?renderAnchors():VIEW==="nber"?renderNBER():VIEW==="recent"?renderRecent():VIEW==="practitioners"?renderPractitioners():VIEW==="archive"?renderArchive():VIEW==="saved"?renderSaved():renderClassics();}
 // Eleven flat tabs gave every destination the same weight and scrolled half of
 // them off screen. They group by INTENT: read what's new, question the corpus,
 // consult the standing reference, revisit your own picks. Ask and Saved are
 // groups of one -- they are modes, not lists, so they get no sub-row.
 const GROUPS={
-  papers:['recent','foryou','watched','nber','monthly','practitioners','archive','map','pmap','pdf'],
+  papers:['recent','foryou','watched','nber','monthly','weekly','practitioners','archive','map','pmap','pdf'],
   ask:['ask'],
   shelf:['classics','anchors'],
   saved:['saved'],
@@ -4085,6 +4169,7 @@ function setView(v){
   });
   $('month').style.display=v==="monthly"?'':'none';
   $('nbermonth').style.display=v==="nber"?'':'none';
+  $('wkedition').style.display=v==="weekly"?'':'none';
   $('jsel').style.display=v==="classics"?'':'none';
   $('cat').style.display=v==="recent"?'':'none';
   $('topic').style.display=v==="archive"?'':'none';
@@ -4109,6 +4194,8 @@ $('t-foryou').onclick=()=>setView('foryou');
 $('t-watched').onclick=()=>setView('watched');
 $('t-nber').onclick=()=>setView('nber');
 $('t-monthly').onclick=()=>setView('monthly');
+$('t-weekly').onclick=()=>setView('weekly');
+$('wkedition').addEventListener('change',render);
 $('t-classics').onclick=()=>setView('classics');
 $('t-anchors').onclick=()=>setView('anchors');
 $('t-practitioners').onclick=()=>setView('practitioners');

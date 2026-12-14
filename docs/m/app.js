@@ -220,7 +220,7 @@
 
   // ------------------------------------------------------------- Today
   var SEGS = [['recent', 'Recent'], ['desk', 'For the desk'], ['watched', 'Watched'],
-    ['prac', 'Practitioners'], ['monthly', 'Monthly'], ['nber', 'NBER']];
+    ['prac', 'Practitioners'], ['weekly', 'Weekly digest'], ['monthly', 'Monthly'], ['nber', 'NBER']];
   var SEG = store.get('qd_m_seg', 'recent');
   var SHOW_HIDDEN = false;
   var FEED_STATE = 'loading';     // loading | ok | error
@@ -260,6 +260,7 @@
   }
   function viewToday() {
     var html = segBar(SEGS, SEG, 'seg'), items = FEED.items;
+    if (SEG === 'weekly') return html + viewWeekly();
     if (SEG === 'monthly' || SEG === 'nber') {
       var L = LAZY[SEG];
       if (!L || L.state !== 'ok') { lazy(SEG, function () { if (TAB === 'today') renderTab('today'); }); return html + lazyNote(SEG); }
@@ -307,6 +308,43 @@
         take.map(function (x, i) { return row(x, ci === 0 && i === 0); }).join('');
     });
     if (n < shown.length) html += '<button class="more-btn" data-more="recent">Show ' + Math.min(PAGE, shown.length - n) + ' more · ' + (shown.length - n) + ' left</button>';
+    return html;
+  }
+
+  // The weekly Macro Quant Digest email, one edition at a time (weekly.json,
+  // built from the inbox by tools/weekly_digest.py). Papers the archive holds
+  // carry its score; the rest show "not in archive" and can be added.
+  var WK_SEC = { lead: 'Lead', t1: 'Tier 1', t2: 'Tier 2', t3: 'Tier 3', card: 'Cards', also: 'Also noted' };
+  function viewWeekly() {
+    var L = LAZY.weekly;
+    if (!L || L.state !== 'ok') { lazy('weekly', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('weekly'); }
+    var eds = (L.data && L.data.editions) || [];
+    if (!eds.length) return '<div class="note">No editions yet. They are read from the inbox on the next digest run.</div>';
+    var keys = eds.map(function (e) { return e.date; });
+    var cur = PICK.weekly && keys.indexOf(PICK.weekly) >= 0 ? PICK.weekly : keys[0];
+    var e = eds[keys.indexOf(cur)];
+    var have = e.items.filter(function (x) { return x.in_archive; }).length;
+    var html = '<label class="picker">Edition<select data-pick="weekly">' + keys.map(function (k, i) {
+      return '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(k) +
+        (eds[i].window ? ' \u00b7 ' + esc(eds[i].window) : '') + '</option>';
+    }).join('') + '</select></label>' +
+      '<div class="dateline">Macro Quant Digest <span>\u00b7 ' + e.items.length + ' papers \u00b7 ' + have + ' in the archive</span></div>' +
+      (e.headline ? '<div class="note" style="padding-bottom:4px"><b>' + esc(e.headline) + '</b></div>' : '');
+    ['lead', 't1', 't2', 't3', 'card', 'also'].forEach(function (sec) {
+      var g = e.items.filter(function (x) { return x.section === sec; });
+      if (!g.length) return;
+      html += '<div class="group"><span>' + WK_SEC[sec] + '</span><span>' + g.length + '</span></div>' + g.map(function (x) {
+        if (x.in_archive && x.uid && BYUID[x.uid]) return row(BYUID[x.uid]);
+        var r = {}, k;
+        for (k in x) r[k] = x[k];
+        if (x.in_archive) r.section = x.a_section;
+        else {
+          r._outside = true; r.uid = x.id || ('u:' + x.url);
+          r.source = String(x.url || '').replace(/^https?:\/\//, '').split('/')[0];
+        }
+        return row(r);
+      }).join('');
+    });
     return html;
   }
 

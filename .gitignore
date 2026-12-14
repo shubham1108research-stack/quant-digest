@@ -149,3 +149,4 @@ docs/connector/
 
 # The phone site's feed (portal._write_mobile_feed), rebuilt every deploy.
 docs/m/feed.json
+docs/weekly.json
