@@ -147,6 +147,8 @@
 
   // ------------------------------------------------------------- papers
   var BYUID = {};
+  // lets an answer link a paper it names only by this site's own id
+  if (window.QDAnswer) window.QDAnswer.resolve = function (uid) { return BYUID[uid] && BYUID[uid].url; };
   function norm(x) {
     if (!x) return x;
     if (!x.uid) x.uid = x.url ? 'u:' + x.url : 't:' + String(x.title || '').slice(0, 80);
@@ -576,16 +578,17 @@
   // /m/answer.js (escapes first, keeps only http(s) links). Plain text if that
   // file failed to load.
   function fmt(t) {
-    return window.QDAnswer ? '<div class="qa">' + window.QDAnswer.html(t) + '</div>' : '<div class="ctext">' + esc(t) + '</div>';
+    return window.QDAnswer ? '<div class="qdans">' + window.QDAnswer.html(t) + '</div>' : '<div class="ctext">' + esc(t) + '</div>';
   }
   function noteBody(n) {
     var sp = (n.specialists || []).map(function (x) {
       return '<details class="crole"><summary>' + esc(x.role) + '</summary>' + fmt(x.answer) +
         (x.rebuttal ? '<div class="sec">Rebuttal</div>' + fmt(x.rebuttal) : '') + '</details>';
     }).join('');
+    var dl = function (f, t) { return '<button class="btn small" data-cdl="' + esc(n.id) + '" data-fmt="' + f + '" aria-label="Download as ' + t + '">' + t + '</button>'; };
     return fmt(n.verdict) + sp +
-      '<div class="acts2"><span class="m" style="flex:1">' + (n.cited_uids || []).length + ' papers cited</span>' +
-      (window.QDAnswer ? '<button class="btn small" data-cdl="' + esc(n.id) + '">Download HTML</button>' : '') +
+      '<div class="acts2 dls"><span class="m" style="flex:1 0 100%">' + (n.cited_uids || []).length + ' papers cited' + (window.QDAnswer ? ' · save a copy:' : '') + '</span>' +
+      (window.QDAnswer ? dl('pdf', 'PDF') + dl('md', '.md') + dl('html', 'HTML') : '') + '<span style="flex:1"></span>' +
       '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
   }
 
@@ -901,7 +904,7 @@
     }
     if ((el = t.closest('[data-cdl]'))) {
       var dn = CFULL[el.getAttribute('data-cdl')];
-      if (dn && window.QDAnswer) window.QDAnswer.download(dn);
+      if (dn && window.QDAnswer) window.QDAnswer.press(el, dn, el.getAttribute('data-fmt') || 'html', function (m) { toast(m, 8000); });
       return;
     }
     if ((el = t.closest('[data-cdel]'))) {

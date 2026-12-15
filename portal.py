@@ -2526,23 +2526,12 @@ function quoteBadge(v){
     +`\u26a0 ${v.missing.length} of ${v.n} quoted passages could not be found in the sources`
     +list+`<div class="qbad-n">Treat the claims resting on these as unsupported until you have checked the paper.</div></div>`;
 }
+// The Ask answers use the same formatter as the background ones (/m/answer.js).
+// [n] links to THIS answer's source list, not the newest one's.
 function md(t,ti){
-  const lines=String(t||'').split('\\n');let h='',ul=false;
-  for(let raw of lines){
-    let l=_mdEsc(raw.trim());
-    l=l.replace(/\\*\\*([^*]+)\\*\\*/g,'<b>$1</b>').replace(/`([^`]+)`/g,'<code>$1</code>');
-    // anchor citations to THIS answer's source list, not the newest one's
-    l=l.replace(/\\[(\\d+)\\]/g,'<a class="cite" href="#src-'+ti+'-$1">[$1]</a>');
-    if(/^[-*]\\s+/.test(raw.trim())){
-      if(!ul){h+='<ul>';ul=true;}
-      h+='<li>'+l.replace(/^[-*]\\s+/,'')+'</li>';continue;
-    }
-    if(ul){h+='</ul>';ul=false;}
-    if(l)h+='<p>'+l+'</p>';
-  }
-  if(ul)h+='</ul>';
-  return h;
+  return window.QDAnswer?QDAnswer.html(t,{cite:n=>'#src-'+ti+'-'+n}):'<div class="ctext">'+_mdEsc(t)+'</div>';
 }
+if(window.QDAnswer)QDAnswer.resolve=uid=>(ITEM_BY_UID[uid]||{}).url;
 async function doAsk(q,force){
   if(asking||!q.trim())return;
   if(!VEC||!VEC_UIDS){renderAsk('The semantic index has not been built yet — run the "Semantic Index" workflow once.');return;}
@@ -2915,12 +2904,12 @@ const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',buil
 const bgTag=m=>BG_LABEL[m]||'Council';
 // Background answers are Markdown: /m/answer.js formats them with links (it
 // escapes first and keeps only http(s) links); plain text if it did not load.
-const qaFmt=t=>window.QDAnswer?`<div class="qa">${QDAnswer.html(t)}</div>`:`<div class="ctext">${esc(t)}</div>`;
+const qaFmt=t=>window.QDAnswer?`<div class="qdans">${QDAnswer.html(t)}</div>`:`<div class="ctext">${esc(t)}</div>`;
 function councilNoteBody(n){
   const sp=(n.specialists||[]).map(x=>`<details class="crole"><summary>${esc(x.role)}</summary>
     ${qaFmt(x.answer)}${x.rebuttal?`<div class="creb"><b>Rebuttal</b>${qaFmt(x.rebuttal)}</div>`:''}</details>`).join('');
   return `${qaFmt(n.verdict)}${sp}
-    <div class="cfoot">${(n.cited_uids||[]).length} papers cited \u00b7 ${window.QDAnswer?`<button class="cdel" data-cdl="${esc(n.id)}">download HTML</button> \u00b7 `:''}<button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
+    <div class="cfoot">${(n.cited_uids||[]).length} papers cited \u00b7 ${window.QDAnswer?[['pdf','Download PDF'],['md','Download .md'],['html','Download HTML']].map(f=>`<button class="dlbtn" data-cdl="${esc(n.id)}" data-fmt="${f[0]}">${f[1]}</button> `).join(''):''}<button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
 }
 function councilCard(n){
   const d=String(n.at||'').slice(0,16).replace('T',' ');
@@ -3006,7 +2995,7 @@ function wireCouncilNotes(){
     .then(j=>{ROUTINE_NEW=j.key;try{navigator.clipboard.writeText(j.key).catch(()=>{});}catch(e){}toast('Key created and copied \u2014 it is shown only once.');loadCouncilIdx(true);})
     .catch(e=>toast('Could not create a key: '+String(e.message||e).slice(0,120)));
   document.querySelectorAll('[data-cdl]').forEach(b=>b.onclick=()=>{
-    const n=COUNCIL_FULL[b.dataset.cdl];if(n&&window.QDAnswer)QDAnswer.download(n);
+    const n=COUNCIL_FULL[b.dataset.cdl];if(n&&window.QDAnswer)QDAnswer.press(b,n,b.dataset.fmt||'html',toast);
   });
   document.querySelectorAll('[data-cdel]').forEach(b=>b.onclick=()=>{
     if(!confirm('Delete this saved council?'))return;
@@ -3438,7 +3427,7 @@ function councilBlock(t,ti){
   if(!c||!c.reconciled)return '';
   const part=(label,x)=>x&&x.text
     ? `<details class="cdet"><summary>${esc(label)}${x.model?` <span class="cm">${esc(x.model)}</span>`:''}</summary>
-        <div class="cbody">${md(x.text,ti)}</div></details>` : '';
+        <div class="cbody qdans">${md(x.text,ti)}</div></details>` : '';
   const solo=t.councilSolo
     ? `<div class="csolo">Every role was answered by the same model \u2014 only one provider is
         configured, so these are not independent views.</div>` : '';
@@ -3449,34 +3438,20 @@ function councilBlock(t,ti){
 }
 // A Build answer is a document someone keeps, not a chat bubble: save it with
 // its numbered sources so every [n] still resolves once it leaves the page.
-// .md is the answer verbatim; .doc is the rendered HTML with a Word MIME type,
-// which Word and Google Docs both open without a converter library.
-function downloadTurn(ti,fmt){
+// PDF and .md come from /m/answer.js, like the background answers'; .doc is the
+// rendered HTML with a Word MIME type, which Word and Google Docs both open.
+function turnDoc(t){
+  return {question:t.q,verdict:t.answer,mode:t.mode,model:t.model,at:t.ts?new Date(t.ts).toISOString():'',
+    sources:(t.sources||[]).map(p=>({title:p.title,url:p.url,authors:p.authors,date:p.date||p.seen}))};
+}
+function downloadTurn(ti,fmt,btn){
   const t=curTurns()[ti];
-  if(!t||!t.answer)return;
-  const NL=String.fromCharCode(10);
-  const srcs=(t.sources||[]).map((p,i)=>'['+(i+1)+'] '+(p.title||'')
-    +(p.authors?' — '+p.authors:'')+(p.date||p.seen?' ('+(p.date||p.seen)+')':'')
-    +(p.url?' '+p.url:''));
+  if(!t||!t.answer||!window.QDAnswer)return;
+  const n=turnDoc(t);
+  if(fmt!=='doc'){QDAnswer.press(btn,n,fmt,toast);return;}
   const base=(t.q||'answer').replace(/[^A-Za-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60)||'answer';
-  let blob,name;
-  if(fmt==='doc'){
-    const html='<html><head><meta charset="utf-8"><title>'+esc(t.q||'')+'</title></head><body>'
-      +'<h1>'+esc(t.q||'')+'</h1>'+md(t.answer,ti)
-      +(srcs.length?'<h2>Sources</h2><ol>'+(t.sources||[]).map(p=>'<li>'
-        +(p.url?'<a href="'+esc(p.url)+'">'+esc(p.title||'')+'</a>':esc(p.title||''))
-        +(p.authors?' — '+esc(p.authors):'')+(p.date||p.seen?' ('+esc(p.date||p.seen)+')':'')
-        +'</li>').join('')+'</ol>':'')
-      +(t.model?'<p><em>answered by '+esc(t.model)+'</em></p>':'')+'</body></html>';
-    blob=new Blob([html],{type:'application/msword'});name=base+'.doc';
-  }else{
-    const text='# '+(t.q||'')+NL+NL+t.answer+NL
-      +(srcs.length?NL+'## Sources'+NL+NL+srcs.join(NL)+NL:'')
-      +(t.model?NL+'_answered by '+t.model+'_'+NL:'');
-    blob=new Blob([text],{type:'text/markdown;charset=utf-8'});name=base+'.md';
-  }
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(blob);a.download=name;
+  a.href=URL.createObjectURL(new Blob([QDAnswer.page(n)],{type:'application/msword'}));a.download=base+'.doc';
   document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
@@ -3507,12 +3482,12 @@ function renderAsk(notice){
     else if(t.state==='reconciling')body='<div class="thinking">Reconciling \u2014 deciding what survives\u2026</div>';
     else if(t.state==='thinking')body='<div class="thinking">Synthesising from '+(t.sources||[]).length+' sources'+(t.viaGraph?' ('+t.viaGraph+' via the citation/similarity graph)':'')+((t.passages||[]).length?' ('+t.passages.length+' full-text passages)':'')+(t.extra?' ('+t.extra+' surfaced by the wider screen)':'')+(t.reused?' \u00b7 '+t.reused+' from memory':'')+'\u2026</div>';
     else if(t.state==='error')body='<div class="askerr">'+esc(t.error)+'</div>';
-    else body='<div class="answer">'+md(t.answer,ti)+'</div>'
+    else body='<div class="answer qdans">'+md(t.answer,ti)+'</div>'
       +quoteBadge(t.quotes)
       +councilBlock(t,ti)
       +(t.model?'<div class="bywhom">answered by '+esc(t.model)
         +(t.lexical?' \u00b7 papers found by keyword search (no embedding available)':'')+'</div>':'')
-      +(t.answer?`<div class="dlrow"><button class="dlbtn" data-dl="${ti}" data-fmt="md" title="Save this answer and its numbered sources as a Markdown file">Download .md</button><button class="dlbtn" data-dl="${ti}" data-fmt="doc" title="Save as a document that opens in Word or Google Docs">Download .doc</button></div>`:'');
+      +(t.answer?`<div class="dlrow"><button class="dlbtn" data-dl="${ti}" data-fmt="pdf" title="Save this answer and its numbered sources as a PDF">Download PDF</button><button class="dlbtn" data-dl="${ti}" data-fmt="md" title="Save this answer and its numbered sources as a Markdown file">Download .md</button><button class="dlbtn" data-dl="${ti}" data-fmt="doc" title="Save as a document that opens in Word or Google Docs">Download .doc</button></div>`:'');
     const src=(t.sources&&t.state==='done')?'<div class="srch">Sources</div>'+t.sources.map((p,i)=>
       `<div class="src" id="src-${ti}-${i+1}"><span class="sn">${i+1}</span>
         <div><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>
@@ -3569,7 +3544,7 @@ function renderAsk(notice){
   document.querySelectorAll('.exq').forEach(b=>b.onclick=()=>doAsk(b.dataset.q));
   document.querySelectorAll('.reask').forEach(b=>b.onclick=()=>doAsk(b.dataset.q,true));
   document.querySelectorAll('.addbtn:not(.done):not([data-cadd])').forEach(b=>b.onclick=()=>addPaper(b));
-  document.querySelectorAll('.dlbtn').forEach(b=>b.onclick=()=>downloadTurn(+b.dataset.dl,b.dataset.fmt));
+  document.querySelectorAll('.dlbtn[data-dl]').forEach(b=>b.onclick=()=>downloadTurn(+b.dataset.dl,b.dataset.fmt,b));
   typesetMath($('view'));
   // a new turn now appears at the BOTTOM, so bring it into view rather than
   // leaving the reader looking at the top of a conversation they have read
