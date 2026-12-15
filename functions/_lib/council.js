@@ -188,7 +188,7 @@ export async function dropRequest(env, rid) {
 // Agents PROPOSE papers they found outside (alphaXiv, Scite, OpenAlex); only
 // the site's Add button ingests one, through the normal ingest workflow.
 const CANDS = "council:candidates";
-const ID_RE = /^(doi:|arxiv:)[\w./:+-]{3,180}$/i;
+const ID_RE = /^(doi:10\.\d{4,9}\/[\w./:+()<>;-]{1,180}|arxiv:[\w./-]{3,180})$/i;   // the same ids functions/api/ask.js adds
 
 export async function addCandidates(env, a) {
   const ps = Array.isArray(a.papers) ? a.papers.slice(0, 40) : [];
