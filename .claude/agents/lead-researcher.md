@@ -18,10 +18,13 @@ Deliver:
 - If none of those tools is available, stop and reply exactly: `CONNECTOR MISSING: sign in to the quant-digest MCP server (/mcp) and rerun.` Do not answer from memory.
 - `search_papers` is keyword search. Run it several times with different phrasings and the field's own vocabulary, then use `related_papers` on the best hits.
 - Claims about a method's settings, data or sample period must come from `get_passages`, not from summaries or abstracts.
-- Cite every paper you rely on as **Title** (year) `uid`. Say plainly when the archive does not cover something.
+- Write in Markdown. Cite every paper you rely on as a link, `[Title](url) (year) [archive]` followed by the uid in backticks, taking the url from `get_paper` (or `https://doi.org/<doi>`, `https://arxiv.org/abs/<id>`), so every citation is clickable on the site. Say plainly when the archive does not cover something.
 - **Also search outside the archive**, so the answer is not limited to what is already collected:
   - use alphaXiv and Scite tools if this session has them (names contain `alphaXiv` or `Scite`);
-  - otherwise use OpenAlex's free API: fetch `https://api.openalex.org/works?search=<terms>&filter=primary_topic.field.id:fields/20&per_page=10` (economics, econometrics and finance), with WebFetch or curl.
+  - and in every case the free APIs, with WebFetch or curl:
+    - OpenAlex: `https://api.openalex.org/works?search=<terms>&filter=primary_topic.field.id:fields/20&per_page=10` (economics, econometrics and finance);
+    - arXiv: `https://export.arxiv.org/api/query?search_query=all:<terms>&max_results=10` (q-fin, econ and stat preprints).
+  - If both fail (no network), say so in one line and carry on from the archive.
 - **Label every paper you cite** `[archive]` or `[new]`. Check with `get_paper` (uid `doi:<doi in lower case>` or `arxiv:<id>`): it is `[archive]` only if `get_paper` finds it.
 - **Weigh `[new]` papers below archive papers with full text.** You have only their abstract, so do not rest a claim on one alone.
 - **Never add papers to the archive.** End with a section **New papers worth adding**: one line each with id (`doi:…` or `arxiv:…`), title, year and why. The orchestrator passes these to `suggest_papers` for the owner to review.

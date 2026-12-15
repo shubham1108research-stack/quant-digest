@@ -456,7 +456,7 @@
   var DRAFT = store.get('qd_m_draft', '');
   var CIDX = null;               // {notes, queue, cands, keys} or null while loading
   var CFULL = {};
-  var BG_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Lit review', build: 'Build note', explain: 'Explain' };
+  var BG_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Lit review', build: 'Build note', explain: 'Explain', implement: 'Implement' };
   var CSIG = '', CPOLL = 0, CSTALE = false;
   function busy(q) { return (q || []).some(function (r) { return r.status === 'queued' || r.status === 'running'; }); }
   function loadCouncil(force) {
@@ -572,13 +572,20 @@
     }).join('');
     return html + '<div class="foot">Nothing on this tab calls an AI model from the site. Answers come from your Claude plan.</div>';
   }
+  // Answers are Markdown from the routine: shown formatted, with links, by
+  // /m/answer.js (escapes first, keeps only http(s) links). Plain text if that
+  // file failed to load.
+  function fmt(t) {
+    return window.QDAnswer ? '<div class="qa">' + window.QDAnswer.html(t) + '</div>' : '<div class="ctext">' + esc(t) + '</div>';
+  }
   function noteBody(n) {
     var sp = (n.specialists || []).map(function (x) {
-      return '<details class="crole"><summary>' + esc(x.role) + '</summary><div class="ctext">' + esc(x.answer) + '</div>' +
-        (x.rebuttal ? '<div class="ctext"><b>Rebuttal.</b> ' + esc(x.rebuttal) + '</div>' : '') + '</details>';
+      return '<details class="crole"><summary>' + esc(x.role) + '</summary>' + fmt(x.answer) +
+        (x.rebuttal ? '<div class="sec">Rebuttal</div>' + fmt(x.rebuttal) : '') + '</details>';
     }).join('');
-    return '<div class="ctext">' + esc(n.verdict) + '</div>' + sp +
+    return fmt(n.verdict) + sp +
       '<div class="acts2"><span class="m" style="flex:1">' + (n.cited_uids || []).length + ' papers cited</span>' +
+      (window.QDAnswer ? '<button class="btn small" data-cdl="' + esc(n.id) + '">Download HTML</button>' : '') +
       '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
   }
 
@@ -716,6 +723,7 @@
       (pdf ? '<a class="btn" href="' + esc(pdf) + '" target="_blank" rel="noopener">PDF</a>' : '') +
       (navigator.share && x.url ? '<button class="btn" data-act="share">Share</button>' : '') +
       '<button class="btn" data-act="askabout">Explain (background)</button>' +
+      '<button class="btn" data-act="implbg">Implement (background)</button>' +
       (canAdd ? '<button class="btn" data-add="' + esc(x.uid) + '">+ Add to archive</button>' : '') +
       '</div>' +
       (x.summary ? '<p class="lede">' + esc(x.summary) + '</p>' : '') +
@@ -891,6 +899,11 @@
       });
       return;
     }
+    if ((el = t.closest('[data-cdl]'))) {
+      var dn = CFULL[el.getAttribute('data-cdl')];
+      if (dn && window.QDAnswer) window.QDAnswer.download(dn);
+      return;
+    }
     if ((el = t.closest('[data-cdel]'))) {
       if (!confirm('Delete this saved council?')) return;
       api('/api/council?id=' + encodeURIComponent(el.getAttribute('data-cdel')), { method: 'DELETE' })
@@ -943,6 +956,11 @@
         var p = BYUID[PAPER_UID]; if (!p) return;
         runInBackground('Explain the paper "' + p.title + '"' + (p.uid && !/^[ut]:/.test(p.uid) ? ' (uid ' + p.uid + ')' : '') +
           (p.url ? ', ' + p.url : ''), 'explain', el);
+      }
+      else if (a === 'implbg') {
+        var pi = BYUID[PAPER_UID]; if (!pi) return;
+        runInBackground('Implement the paper "' + pi.title + '"' + (pi.uid && !/^[ut]:/.test(pi.uid) ? ' (uid ' + pi.uid + ')' : '') +
+          (pi.url ? ', ' + pi.url : ''), 'implement', el);
       }
       return;
     }

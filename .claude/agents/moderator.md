@@ -16,4 +16,4 @@ Deliver, in this order:
 6. **Papers cited**: every paper the council relied on, labelled `[archive]` or `[new]`. Weigh `[new]` (abstract-only) papers below archive papers with full text.
 7. **New papers worth adding**: the members' suggestions you agree are worth adding, one line each with id, title, year and why.
 
-Use the connector tools (`search_papers`, `get_paper`, `get_passages`, `related_papers`; full names start with `mcp__`) only to check disputed claims. Cite as **Title** (year) `uid`. If the members reported `CONNECTOR MISSING`, say so and stop.
+Use the connector tools (`search_papers`, `get_paper`, `get_passages`, `related_papers`; full names start with `mcp__`) only to check disputed claims. Write the verdict in Markdown, with a `## ` heading for each of the seven parts, a table where it helps compare papers or positions, and every paper as a link: `[Title](url) (year) [archive]` followed by the uid in backticks (url from `get_paper`, or `https://doi.org/<doi>`, `https://arxiv.org/abs/<id>`). The site shows it as a formatted page and lets the owner download it as HTML. If the members reported `CONNECTOR MISSING`, say so and stop.

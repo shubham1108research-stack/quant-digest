@@ -13,13 +13,13 @@
 const IDX = "council:index";
 const KEY = (id) => `council:n:${id}`;
 const MAX_INDEX = 300;          // newest notes listed; older ones stay readable by id
-const MAX_FIELD = 24000;        // one role's answer, or the verdict
+const MAX_FIELD = 40000;        // one role's answer, or the verdict (an implementation spec runs long)
 const MAX_TOTAL = 160000;       // the whole note
 
 const str = (v, n) => String(v == null ? "" : v).slice(0, n);
 // What a queued request asks for. council = five subagents (/council); the
 // rest are one agent answering from the archive (see council-queue.md).
-export const MODES = ["council", "analyse", "litreview", "build", "explain"];
+export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement"];
 const modeOf = (m) => (MODES.includes(String(m || "")) ? String(m) : "council");
 
 export function cleanNote(a) {
