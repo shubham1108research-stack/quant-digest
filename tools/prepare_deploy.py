@@ -107,6 +107,13 @@ def main():
               "bucket.", flush=True)
         sys.exit(1)
 
+    # The monthly, NBER and Classics lists live in R2 and come down with
+    # `dbsync.py pull`. If this job skipped that, fetch them now rather than
+    # publish the old copies in git.
+    if not (ROOT / ".lists.base.json").exists():
+        run(["tools/dbsync.py", "listpull"], required=True)
+    run(["tools/monthly_lists.py", "show"], required=False)
+
     sys.path.insert(0, str(ROOT))
     import portal, store                                  # noqa: E402
     con = store.connect()

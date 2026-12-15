@@ -1,0 +1,48 @@
+name: Rebuild Monthly Lists (free)
+
+# Refills months of the Monthly and NBER tabs from papers ALREADY in state.db,
+# on the scores they already have. Fetches nothing and calls no model: there is
+# no LLM or embedding key in this job. Stores the lists in R2; run Deploy Portal
+# afterwards to publish them.
+
+on:
+  workflow_dispatch:
+    inputs:
+      months:
+        description: "Space-separated YYYY-MM"
+        required: true
+        default: "2026-09 2026-10 2026-11 2026-12"
+
+permissions:
+  contents: read
+
+concurrency:
+  # the digest writes the same lists
+  group: state-db
+  cancel-in-progress: false
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python tests/test_lists.py
+      - name: Fetch state.db and the lists
+        run: python tools/dbsync.py pull
+      - name: Rebuild
+        env:
+          MONTHS: ${{ inputs.months }}
+        run: python tools/monthly_lists.py rebuild $MONTHS
+      # listpush, not push: this job does not change state.db
+      - name: Store the lists
+        run: python tools/dbsync.py listpush
