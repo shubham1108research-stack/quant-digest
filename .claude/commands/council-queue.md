@@ -23,7 +23,11 @@ Work from the archive with the Quant Digest connector. Search several phrasings 
 - the alphaXiv and Scite tools, if this session has them (names contain `alphaXiv` or `Scite`);
 - and in every case the free APIs, with WebFetch or curl:
   - OpenAlex: `https://api.openalex.org/works?search=<terms>&filter=primary_topic.field.id:fields/20&per_page=10` (economics, econometrics and finance);
-  - arXiv: `https://export.arxiv.org/api/query?search_query=all:<terms>&max_results=10` (q-fin, econ and stat preprints).
+  - arXiv: `https://export.arxiv.org/api/query?search_query=all:<word>+AND+all:<word>&max_results=10` (q-fin, econ and stat preprints);
+  - Crossref: `https://api.crossref.org/works?query.bibliographic=<terms>&filter=has-abstract:true,type:journal-article,type:posted-content&rows=10` (journals and SSRN; no subject filter, so drop what is not finance or economics);
+  - Semantic Scholar: `https://api.semanticscholar.org/graph/v1/paper/search?query=<terms>&fieldsOfStudy=Economics,Business&fields=title,year,venue,abstract,externalIds&limit=10` (often answers 429: wait five seconds, try once more, then move on).
+- and web search (WebSearch, if this session has it), as you would in an ordinary chat: recent working papers, central-bank and practitioner research. Open the page before citing it. Never cite from a search snippet or from memory.
+- Search at least two phrasings outside, and look for work from the last three years in particular. Cite the outside papers that matter in the body of the answer, not only in the list at the end.
 - If they all fail (no network), say so in one line of the answer and carry on from the archive.
 
 Label every cited paper `[archive]` or `[new]` (it is `[archive]` only if `get_paper` finds it, by uid `doi:<doi in lower case>` or `arxiv:<id>`), and weigh abstract-only `[new]` papers below archive papers with full text.
@@ -35,10 +39,11 @@ Label every cited paper `[archive]` or `[new]` (it is `[archive]` only if `get_p
 - formulas in plain text or `code`, pseudocode in ``` fenced blocks;
 - no raw HTML.
 - End with a `## Papers` list of every paper cited, each linked and labelled.
+- The site puts an Add button beside every paper labelled `[new]`, and finds its id in that link or uid. So label each one exactly `[new]`, on the same line as its link, and follow it with its `doi:` or `arxiv:` uid in backticks whenever it has one.
 
 The task, by MODE:
 - `analyse`: answer the question. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.
-- `litreview`: a literature review of the topic. A ranked list of the most relevant papers grouped by theme, one line each on why it matters (each paper linked as above). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.
+- `litreview`: a literature review of the topic. A ranked list of the most relevant papers grouped by theme, one line each on why it matters (each paper linked as above). Then how the themes connect, where the papers disagree, the gaps the archive does not cover, and which [new] papers fill them.
 - `build`: a research note, in Markdown, for building what is described: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.
 - `explain`: explain the paper named in the request for a systematic macro / CTA desk. Use `get_paper` and `get_passages` on its uid: what it does, data and method, main results with numbers, how robust they are, and whether and how a macro desk could use it. Then the closest related papers in the archive.
 - `implement`: turn the ONE paper named in the request into a specification someone could code from. Read it deeply with `get_paper` and `get_passages` (method, data, results and appendix sections), and do NOT mix in other papers' settings: a lag or a parameter attributed to the wrong paper is the worst error here. If the archive has no full text for it (`has_fulltext` false), say so at the top and mark every setting you could not confirm. Sections:

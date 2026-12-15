@@ -203,6 +203,9 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
   letter-spacing:.02em;color:var(--panel);background:var(--accent);border:0;
   border-radius:7px;padding:6px 11px;cursor:pointer;transition:opacity .15s;}
 .addbtn:hover{opacity:.86;}
+.noadd,.outmiss{font-family:var(--sans);font-size:11px;color:var(--faint);}
+.noadd{flex:0 0 auto;}.outmiss{margin:8px 2px;}
+.src .addbtn,.src .noadd{display:inline-block;margin-top:6px;}
 .addbtn.done,.addbtn:disabled{background:var(--line);color:var(--muted);cursor:default;}
 .xtag{font-family:var(--sans);font-size:9.5px;font-weight:700;letter-spacing:.05em;
   text-transform:uppercase;margin-right:7px;padding:1px 5px;border-radius:4px;
@@ -653,6 +656,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <script src="/m/answer.js"></script>
+<script src="/m/outside.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 </head>
@@ -1718,8 +1722,8 @@ function saveChats(){
         state:'done',ts:t.ts,cached:t.cached,
         sources:(t.sources||[]).map(x=>({title:x.title,url:x.url,authors:x.authors,
           date:x.date,seen:x.seen,source:x.source,score:x.score,uid:x.uid,
-          _depth:x._depth,_sec:x._sec})),
-        outside:(t.outside||[]).slice(0,OUTSIDE_SHOW)}))
+          _depth:x._depth,_sec:x._sec,_external:x._external})),
+        outside:(t.outside||[]).slice(0,OUTSIDE_SHOW),outFailed:t.outFailed}))
     }))));
   }catch(e){}
 }
@@ -1730,6 +1734,12 @@ function knownUids(){
   const s=new Set(VEC_UIDS||[]);
   (ARCHIVE_DATA||[]).forEach(x=>{if(x.uid)s.add(String(x.uid).toLowerCase());});
   (VEC_UIDS||[]).forEach(u=>s.add(String(u).toLowerCase()));
+  return s;
+}
+// The same by title: the archive may hold the journal version of a paper that
+// turns up outside as a preprint.
+function knownTitles(){
+  const s={};(ARCHIVE_DATA||[]).forEach(x=>{if(x.title)s[QDOutside.titleKey(x.title)]=1;});
   return s;
 }
 // Two-stage selection, both stages free and instant because they reuse work the
@@ -2327,7 +2337,9 @@ function quoteBadge(v){
 // The Ask answers use the same formatter as the background ones (/m/answer.js).
 // [n] links to THIS answer's source list, not the newest one's.
 function md(t,ti){
-  return window.QDAnswer?QDAnswer.html(t,{cite:n=>'#src-'+ti+'-'+n}):'<div class="ctext">'+_mdEsc(t)+'</div>';
+  // a cited paper the archive does not hold is marked "new" right in the text
+  const src=((curTurns()[ti]||{}).sources)||[];
+  return window.QDAnswer?QDAnswer.html(t,{cite:n=>'#src-'+ti+'-'+n,isNew:n=>!!(src[n-1]&&src[n-1]._external)}):'<div class="ctext">'+_mdEsc(t)+'</div>';
 }
 if(window.QDAnswer)QDAnswer.resolve=uid=>(ITEM_BY_UID[uid]||{}).url;
 async function doAsk(q,force){
@@ -2530,16 +2542,14 @@ async function doAsk(q,force){
     let outside=[];
     if(ASK_OUTSIDE){
       turn.state='outside';renderAsk();
+      // This question's own words first, then the thread's, so a follow-up
+      // like "and in FX?" still searches for the thread's subject.
       try{
-        const or_=await fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
-          body:JSON.stringify({mode:'outside',q:rq.slice(-300)})});
-        const oj=await or_.json();
-        if(or_.ok){
-          const known=knownUids();
-          outside=(oj.hits||[]).filter(h=>h.uid&&!known.has(String(h.uid).toLowerCase()))
-                               .slice(0,OUTSIDE_SHOW);
-        }
-      }catch(e){ outside=[]; }
+        const known=knownUids();
+        const oj=await QDOutside.search([q].concat(prior.slice(-CARRY_TURNS).map(t=>t.q).reverse()).join(' . '),
+          {known:u=>known.has(String(u).toLowerCase()),titles:knownTitles()});
+        outside=oj.hits.slice(0,OUTSIDE_SHOW);turn.outFailed=oj.failed;
+      }catch(e){ outside=[];turn.outFailed=['the outside search']; }
     }
     turn.outside=outside;
     // Truncate HERE, keeping the outside hits: they are appended last, so a
@@ -2659,13 +2669,13 @@ const CLAUDE_COMMON=[
   'Use my Quant Digest connector (search_papers, get_paper, get_passages, related_papers) to work from my research archive.',
   'Search several phrasings before you answer, and read passages from the papers you lean on most.',
   'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.',
-  'Also search outside the archive with the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
+  'Always search outside the archive too, for papers it does not hold: web search, and the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
   'Never add papers yourself: at the end, call suggest_papers once with the [new] papers worth adding (id doi:... or arxiv:..., title, year, why), so I can review them on my site.'];
 const CLAUDE_TASK={
   analyse:'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
   council:'Task: run a research council on the question below with five roles. Round 1, each role states its own view independently, with its own archive searches and cited papers, before reading any other: the Lead Researcher (frames the question, strongest evidence-based case), the Economist (mechanism, risk premium or behavioural story, regime dependence), the Statistician (data snooping, sample length, look-ahead, out-of-sample and post-publication decay) and the Trader (costs, capacity, turnover, crowding, drawdowns, fit with trend and carry). Round 2, each of those four rebuts the others in a short paragraph. Then the Moderator checks the disputed claims in the archive and gives a verdict with confidence, the rulings on each disagreement, open questions and next steps.',
   build:'Task: write a research note for building what is described below, as a downloadable Markdown document: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.',
-  litreview:'Task: a literature review of the topic below, from the archive. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'};
+  litreview:'Task: a literature review of the topic below, from the archive and from outside it. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'};
 // /council in Claude Code: five subagents with separate contexts (see
 // .claude/commands/council.md). The page cannot start a Claude Code session,
 // so it copies the command, tagged with this tab's id so the saved result
@@ -2706,7 +2716,10 @@ const qaFmt=t=>window.QDAnswer?`<div class="qdans">${QDAnswer.html(t)}</div>`:`<
 function councilNoteBody(n){
   const sp=(n.specialists||[]).map(x=>`<details class="crole"><summary>${esc(x.role)}</summary>
     ${qaFmt(x.answer)}${x.rebuttal?`<div class="creb"><b>Rebuttal</b>${qaFmt(x.rebuttal)}</div>`:''}</details>`).join('');
-  return `${qaFmt(n.verdict)}${sp}
+  const nw=window.QDAnswer&&QDAnswer.newPapers?QDAnswer.newPapers(n):[];
+  const news=nw.length?`<div class="srch osh">New papers in this answer <span class="n">· ${nw.length} not in your archive when it was written</span></div>`
+    +nw.map(x=>outsideCard(Object.assign({authors:'',venue:'',cites:0},x))).join(''):'';
+  return `${qaFmt(n.verdict)}${sp}${news}
     <div class="cfoot">${(n.cited_uids||[]).length} papers cited · ${window.QDAnswer?[['pdf','Download PDF'],['md','Download .md'],['html','Download HTML']].map(f=>`<button class="dlbtn" data-cdl="${esc(n.id)}" data-fmt="${f[0]}">${f[1]}</button> `).join(''):''}<button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
 }
 function councilCard(n){
@@ -2737,7 +2750,7 @@ function candidatesBlock(){
   const row=x=>`<div class="ccand"><div><a href="${esc(x.url||('https://doi.org/'+x.id.replace(/^doi:/i,'')))}" target="_blank" rel="noopener">${esc(x.title||x.id)}</a>
       <span class="cdate">${esc([x.year,x.venue,x.source].filter(Boolean).join(' · '))}</span></div>
       ${x.why?`<div class="cwhy">${esc(x.why)}</div>`:''}
-      <div class="cacts"><button class="addbtn" data-cadd="${esc(x.id)}">+ Add</button> <button class="cdel" data-cdismiss="${esc(x.id)}">dismiss</button></div></div>`;
+      <div class="cacts"><button class="addbtn" data-cadd="${esc(x.id)}">+ Add to archive</button> <button class="cdel" data-cdismiss="${esc(x.id)}">dismiss</button></div></div>`;
   return `<details class="cmore"${c.length<=5?' open':''}><summary>New papers suggested from outside the archive (${c.length})</summary>${c.map(row).join('')}</details>`;
 }
 let ROUTINE_KEYS=null,ROUTINE_NEW='';
@@ -2784,6 +2797,8 @@ function wireCouncilNotes(){
     b.dataset.add=b.dataset.cadd;await addPaper(b);
     if(b.classList.contains('done'))fetch('/api/council?candidate='+encodeURIComponent(b.dataset.cadd),{method:'DELETE'}).then(()=>loadCouncilIdx(true));
   });
+  // a saved answer is filled in after the page is drawn, so its Add buttons are wired here
+  document.querySelectorAll('.cnote .addbtn[data-add]:not(.done)').forEach(b=>b.onclick=()=>addPaper(b));
   document.querySelectorAll('[data-rkrevoke]').forEach(b=>b.onclick=()=>{
     if(!confirm('Revoke this routine key? The routine stops working until it gets a new one.'))return;
     fetch('/api/routine-key?id='+encodeURIComponent(b.dataset.rkrevoke),{method:'DELETE'}).then(()=>{ROUTINE_NEW='';loadCouncilIdx(true);});
@@ -3192,29 +3207,38 @@ function deleteChat(id,ev){
 async function addPaper(btn){
   const id=btn.dataset.add;
   btn.disabled=true;btn.textContent='adding…';
+  // Every press carries this browser's other recent adds (QDOutside.withRecent
+  // says why), and is remembered before it is sent so the next press has it.
+  const known=knownUids(),was=QUEUED[id];
+  const ids=window.QDOutside?QDOutside.withRecent(id,QUEUED,k=>known.has(k.toLowerCase())):[id];
+  QUEUED[id]=Date.now();persistQueued();
   try{
     const r=await fetch('/api/ask',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({mode:'ingest',ids:[id]})});
+      body:JSON.stringify({mode:'ingest',ids:ids})});
     const j=await r.json();
     if(!r.ok)throw new Error(j.error||'ingest failed');
-    QUEUED[id]=Date.now();persistQueued();
     btn.textContent='queued';btn.classList.add('done');
     toast('Queued — it enters the archive on the next ingest run.');
   }catch(e){
-    btn.disabled=false;btn.textContent='+ Add';
+    if(was)QUEUED[id]=was;else delete QUEUED[id];persistQueued();
+    btn.disabled=false;btn.textContent='+ Add to archive';
     toast(String(e.message||e).slice(0,140));
   }
 }
+function addBtnHtml(uid){
+  if(!window.QDOutside||!QDOutside.addable(uid))return '<span class="noadd" title="It can only be added by DOI or arXiv id">no DOI</span>';
+  const q=QUEUED[uid],held=VEC_UIDS&&knownUids().has(String(uid).toLowerCase());
+  return `<button class="addbtn${q||held?' done':''}" data-add="${esc(uid)}" ${q||held?'disabled':''}
+      title="Resolve it and add it to the archive">${held?'in archive':q?'queued':'+ Add to archive'}</button>`;
+}
 function outsideCard(h){
-  const q=QUEUED[h.uid];
   const bits=[h.venue||h.via,h.year||'',h.cites?fmtK(h.cites)+' cites':''].filter(Boolean);
   return `<div class="osrc">
     <div class="osb"><a href="${esc(h.url)}" target="_blank" rel="noopener">${esc(h.title)}</a>
       <div class="meta">${h.authors?esc(h.authors)+' · ':''}${esc(bits.join(' · '))}${h.oa?' · <span class="oatag">open access</span>':''}</div>
       ${h.abstract?`<div class="oabs">${esc(h.abstract.slice(0,320))}${h.abstract.length>320?'…':''}</div>`:''}
     </div>
-    <button class="addbtn${q?' done':''}" data-add="${esc(h.uid)}" ${q?'disabled':''}
-      title="Resolve it and add it to the archive">${q?'queued':'+ Add'}</button></div>`;
+    ${addBtnHtml(h.uid)}</div>`;
 }
 // The reconciled view is the answer; the argument sits under it, collapsed.
 // Worth keeping visible: "the identification objection was not answered" is
@@ -3240,7 +3264,7 @@ function councilBlock(t,ti){
 // rendered HTML with a Word MIME type, which Word and Google Docs both open.
 function turnDoc(t){
   return {question:t.q,verdict:t.answer,mode:t.mode,model:t.model,at:t.ts?new Date(t.ts).toISOString():'',
-    sources:(t.sources||[]).map(p=>({title:p.title,url:p.url,authors:p.authors,date:p.date||p.seen}))};
+    sources:(t.sources||[]).map(p=>({title:p.title,url:p.url,authors:p.authors,date:p.date||p.seen,isNew:!!p._external}))};
 }
 function downloadTurn(ti,fmt,btn){
   const t=curTurns()[ti];
@@ -3253,6 +3277,7 @@ function downloadTurn(ti,fmt,btn){
   document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),4000);
 }
+const outMiss=t=>(t.outFailed||[]).length?`<div class="outmiss">Outside sources that did not answer this time: ${esc(t.outFailed.join(', '))}.</div>`:'';
 let _lastTurns=-1;
 function renderAsk(notice){
   if(!VEC||!ARCHIVE_DATA){
@@ -3274,7 +3299,7 @@ function renderAsk(notice){
     else if(t.state==='reading')body='<div class="thinking">Ranked '+(t.scanned||0)+' candidates · pulling full abstracts for the top '+(t.sources||[]).length+'…</div>';
     else if(t.state==='scanning')body='<div class="thinking">Screening '+(t.scanning||0)+' further papers for relevant content…</div>';
     else if(t.state==='passages')body='<div class="thinking">Reading full text · ranking '+(t.npsg||0)+' passages…</div>';
-    else if(t.state==='outside')body='<div class="thinking">Searching the outside literature (OpenAlex, arXiv)…</div>';
+    else if(t.state==='outside')body='<div class="thinking">Searching outside the archive (OpenAlex, Crossref, Semantic Scholar, arXiv)…</div>';
     else if(t.state==='proposing')body='<div class="thinking">Opening the argument — stating a position from '+(t.sources||[]).length+' sources…</div>';
     else if(t.state==='challenging')body='<div class="thinking">Two challenges in parallel — evidence, and whether it can be run…</div>';
     else if(t.state==='reconciling')body='<div class="thinking">Reconciling — deciding what survives…</div>';
@@ -3289,12 +3314,13 @@ function renderAsk(notice){
     const src=(t.sources&&t.state==='done')?'<div class="srch">Sources</div>'+t.sources.map((p,i)=>
       `<div class="src" id="src-${ti}-${i+1}"><span class="sn">${i+1}</span>
         <div><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.title)}</a>
-        <div class="meta">${p._depth==='full'?`<span class="ftag" title="full text — may support specification-level claims">full text${p._sec?' · '+esc(p._sec):''}</span>`:''}${p._external?'<span class="xtag" title="found by live search — not held in the archive">not in archive</span>':''}<span class="j">${esc(jlabel(p))}</span>${p.authors?' · '+esc(p.authors):''} · ${esc(p.date||p.seen||'')}${p.score!=null?' · rated '+p.score:''}</div></div></div>`
+        <div class="meta">${p._depth==='full'?`<span class="ftag" title="full text — may support specification-level claims">full text${p._sec?' · '+esc(p._sec):''}</span>`:''}${p._external?'<span class="xtag" title="found by live search — not held in the archive">not in archive</span>':''}<span class="j">${esc(jlabel(p))}</span>${p.authors?' · '+esc(p.authors):''} · ${esc(p.date||p.seen||'')}${p.score!=null?' · rated '+p.score:''}</div>${p._external?addBtnHtml(p.uid):''}</div></div>`
     ).join(''):'';
-    const out=(t.state==='done'&&(t.outside||[]).length)
+    // shown even when the answer itself failed: the search is free and done
+    const out=((t.state==='done'||t.state==='error')&&(t.outside||[]).length)
       ?`<div class="srch osh">Not in your archive <span class="n">· ${t.outside.length} from a live search · add anything worth keeping</span></div>`
-        +t.outside.map(outsideCard).join('')
-      :'';
+        +t.outside.map(outsideCard).join('')+outMiss(t)
+      :t.state==='done'?outMiss(t):'';
     const badge=t.cached?`<span class="cachetag" title="answered from this browser's memory — nothing was re-read">from memory</span>
       <button class="reask" data-q="${esc(t.q)}" title="Ignore the stored answer and ask again">ask again</button>`:'';
     return `<div class="qa"><div class="qq">${esc(t.q)}${badge}</div>${body}${src}${out}</div>`;
@@ -3310,7 +3336,7 @@ function renderAsk(notice){
       <button data-mode2="council" class="${askMode()==='council'?'on':''}"
         title="A position, challenged on evidence and on implementation, then reconciled — four model calls, slower">Council</button>
       <button data-mode2="litreview" class="${askMode()==='litreview'?'on':''}"
-        title="A ranked, themed reading list from the archive, with gaps — runs in the background on your Claude plan">Lit review</button>
+        title="A ranked, themed reading list from the archive and outside it, with gaps — runs in the background on your Claude plan">Lit review</button>
     </div>
     <div class="askbox"><textarea id="askq" rows="2" placeholder="${
       askMode()==='build'
@@ -3326,7 +3352,7 @@ function renderAsk(notice){
       <button id="asksend" ${asking?'disabled':''}>${asking?'…':(askMode()==='litreview'?'Run in background':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
       ${askMode()==='litreview'?'':'<button id="askbg" class="askclaude" title="Claude answers it on your plan through the scheduled routine, with full archive access — no API cost, you can close the page; the answer appears here">Run in background</button>'}</div>
     <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Claude starts on it within about a minute and the answer appears here. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' · <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>${askBgHtml()}
-    ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, arXiv)</label>`}`;
+    ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, Crossref, Semantic Scholar, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
   const oc=$('askclaude');if(oc)oc.onclick=e=>{e.preventDefault();const el=$('askq');openInClaude(el.value);};
   const occ=$('askcouncil');if(occ)occ.onclick=e=>{e.preventDefault();const el=$('askq');runCouncilInCode(el.value);};

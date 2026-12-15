@@ -23,8 +23,12 @@ Deliver:
   - use alphaXiv and Scite tools if this session has them (names contain `alphaXiv` or `Scite`);
   - and in every case the free APIs, with WebFetch or curl:
     - OpenAlex: `https://api.openalex.org/works?search=<terms>&filter=primary_topic.field.id:fields/20&per_page=10` (economics, econometrics and finance);
-    - arXiv: `https://export.arxiv.org/api/query?search_query=all:<terms>&max_results=10` (q-fin, econ and stat preprints).
-  - If both fail (no network), say so in one line and carry on from the archive.
+    - arXiv: `https://export.arxiv.org/api/query?search_query=all:<word>+AND+all:<word>&max_results=10` (q-fin, econ and stat preprints);
+    - Crossref: `https://api.crossref.org/works?query.bibliographic=<terms>&filter=has-abstract:true,type:journal-article,type:posted-content&rows=10` (journals and SSRN; no subject filter, so drop what is not finance or economics);
+    - Semantic Scholar: `https://api.semanticscholar.org/graph/v1/paper/search?query=<terms>&fieldsOfStudy=Economics,Business&fields=title,year,venue,abstract,externalIds&limit=10` (often answers 429: wait five seconds, try once more, then move on).
+  - and web search (WebSearch, if this session has it), as you would in an ordinary chat: recent working papers, central-bank and practitioner research. Open the page before citing it. Never cite from a search snippet or from memory.
+  - Search at least two phrasings outside, and look for work from the last three years in particular.
+  - If they all fail (no network), say so in one line and carry on from the archive.
 - **Label every paper you cite** `[archive]` or `[new]`. Check with `get_paper` (uid `doi:<doi in lower case>` or `arxiv:<id>`): it is `[archive]` only if `get_paper` finds it.
 - **Weigh `[new]` papers below archive papers with full text.** You have only their abstract, so do not rest a claim on one alone.
 - **Never add papers to the archive.** End with a section **New papers worth adding**: one line each with id (`doi:…` or `arxiv:…`), title, year and why. The orchestrator passes these to `suggest_papers` for the owner to review.

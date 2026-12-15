@@ -77,7 +77,8 @@
       return ns.split(',').map(function (n) {
         n = n.trim();
         var h = o.cite(+n);
-        return hold(h ? '<a class="cite" href="' + esc(h) + '"' + (/^#/.test(h) ? '' : ' target="_blank" rel="noopener"') + '>[' + n + ']</a>' : '[' + n + ']');
+        return hold((h ? '<a class="cite" href="' + esc(h) + '"' + (/^#/.test(h) ? '' : ' target="_blank" rel="noopener"') + '>[' + n + ']</a>' : '[' + n + ']') +
+          (o.isNew && o.isNew(+n) ? ' <span class="qa-tag qa-new">new</span>' : ''));   // a source from outside the archive
       }).join('');
     });
     s = s.replace(/\[(archive|new)\]/gi, function (_, k) {
@@ -216,13 +217,67 @@
     '.qdans .qa-tag{display:inline-block;font-size:.72em;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:.05em .4em;border-radius:4px;vertical-align:.12em}' +
     '.qdans .qa-archive{background:rgba(38,162,105,.16);color:#1d7a50}.qdans .qa-new{background:rgba(229,165,10,.18);color:#8a5a00}';
 
+  // ------------------------------------------------- papers from outside
+  // Every paper a background answer labels [new], once each, so the page can
+  // offer to add it: [{uid, title, url, year}]. Read from the answer itself,
+  // so it also works for answers saved before this existed. uid is '' when the
+  // paper has no DOI or arXiv id. One that is also labelled [archive] is held.
+  function uidFrom(s) {
+    var m = /doi:(10\.\d{4,9}\/(?:[^\s<>()`,;|]|\([^\s()`]*\))+)/i.exec(s) ||
+      /doi\.org\/(10\.\d{4,9}\/(?:[^\s<>()`,;|?#]|\([^\s()`]*\))+)/i.exec(s);
+    if (m) {
+      var d = trimEnd(m[1])[0].toLowerCase(), x = /^10\.48550\/arxiv\.(.+)$/.exec(d);
+      return x ? 'arxiv:' + x[1].replace(/v\d+$/, '') : 'doi:' + d;
+    }
+    if ((m = /ssrn\.com\/\S*abstract(?:_id)?=(\d+)/i.exec(s))) return 'doi:10.2139/ssrn.' + m[1];
+    if ((m = /nber\.org\/papers\/(w\d+)/i.exec(s))) return 'doi:10.3386/' + m[1].toLowerCase();
+    m = /(?:arxiv:|arxiv\.org\/(?:abs|pdf)\/)(\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})/i.exec(s);
+    return m ? 'arxiv:' + m[1] : '';
+  }
+  function newPapers(n) {
+    var found = [], at = {}, held = {};
+    var texts = [n.verdict];
+    (n.specialists || []).forEach(function (x) { texts.push(x.answer, x.rebuttal); });
+    texts.forEach(function (text) {
+      var fence = false, list = false;
+      String(text || '').split(/\r?\n/).forEach(function (l) {
+        if (FENCE.test(l)) { fence = !fence; return; }
+        if (fence) return;
+        var h = /^\s*(?:#{1,6}\s+|\*\*)(.*)$/.exec(l);
+        if (h) list = /new papers/i.test(h[1]);               // "New papers worth adding"
+        var re = /\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\((https?:\/\/(?:[^()\s]|\([^()\s]*\))+)[^)]*\)/g, m, ls = [];
+        while ((m = re.exec(l))) ls.push({ title: m[1], url: m[2], from: m.index, to: re.lastIndex });
+        ls.forEach(function (k, i) {
+          var tail = l.slice(k.to, i + 1 < ls.length ? ls[i + 1].from : l.length);
+          // the label follows the link; a line with one link may put it first
+          var lab = /\[(new|archive)\]/i.exec(tail) || (ls.length === 1 && /\[(new|archive)\]/i.exec(l.slice(0, k.from)));
+          var uid = uidFrom(k.url) || uidFrom(tail), id = (uid || k.url).toLowerCase();
+          if (lab && lab[1].toLowerCase() === 'archive') { held[id] = 1; return; }
+          if ((!lab && !(list && uid)) || at[id]) return;
+          at[id] = 1;
+          found.push({ uid: uid, title: k.title.replace(/[*_`]/g, ''), url: k.url, year: (/\b(?:19|20)\d\d\b/.exec(tail) || [''])[0] });
+        });
+        if (!ls.length && list && !h) {                       // an id with no link: "doi:... - Title, 2021, why"
+          var u = uidFrom(l);
+          if (u && !at[u.toLowerCase()]) {
+            at[u.toLowerCase()] = 1;
+            var t = l.replace(/\[(new|archive)\]/gi, ' ').replace(/`?(doi|arxiv):[^\s`]+`?/i, ' ').replace(/^[\s\d.)*+\u2013\u2014:,-]+/, '').replace(/[*_`]/g, '').trim();
+            found.push({ uid: u, title: t.slice(0, 160) || u, url: idUrl(u), year: (/\b(?:19|20)\d\d\b/.exec(l.replace(/`?(doi|arxiv):[^\s`]+`?/i, '')) || [''])[0] });
+          }
+        }
+      });
+    });
+    return found.filter(function (x) { return !held[(x.uid || x.url).toLowerCase()]; });
+  }
+
   // ------------------------------------------------------------- documents
   // One shape for both kinds of answer. A saved background answer: {question,
   // at, mode, verdict, specialists, cited_uids}. A desktop Ask answer:
   // {question, at, mode, verdict, model, sources: [{title, url, authors, date}]}.
   function citeOf(n) {
     var src = n.sources || [];
-    return src.length ? { cite: function (k) { var u = src[k - 1] && src[k - 1].url; return u && okUrl(esc(u)) ? u : ''; } } : {};
+    return src.length ? { cite: function (k) { var u = src[k - 1] && src[k - 1].url; return u && okUrl(esc(u)) ? u : ''; },
+      isNew: function (k) { return !!(src[k - 1] && src[k - 1].isNew); } } : {};
   }
   function metaLine(n) {
     var c = (n.cited_uids || []).length, src = (n.sources || []).length;
@@ -233,7 +288,7 @@
   function sourcesHtml(n) {
     return (n.sources || []).length ? '<h2>Sources</h2><ol>' + n.sources.map(function (x) {
       var t = esc(x.title || x.url || 'Untitled');
-      return '<li>' + (x.url && okUrl(esc(x.url)) ? link(esc(x.url), t) : t) + (srcTail(x) ? ' — ' + esc(srcTail(x)) : '') + '</li>';
+      return '<li>' + (x.url && okUrl(esc(x.url)) ? link(esc(x.url), t) : t) + (x.isNew ? ' <span class="qa-tag qa-new">new</span>' : '') + (srcTail(x) ? ' — ' + esc(srcTail(x)) : '') + '</li>';
     }).join('') + '</ol>' : '';
   }
 
@@ -275,7 +330,7 @@
     var out = ['# ' + String(n.question || 'Answer').replace(/\s+/g, ' '), '_' + metaLine(n) + '_', mdBody(n.verdict, 0)];
     if ((n.sources || []).length) out.push('## Sources', n.sources.map(function (x, i) {
       var t = String(x.title || x.url || 'Untitled').replace(/([\[\]])/g, '\\$1');
-      return (i + 1) + '. ' + (x.url ? '[' + t + '](' + x.url + ')' : t) + (srcTail(x) ? ' — ' + srcTail(x) : '');
+      return (i + 1) + '. ' + (x.url ? '[' + t + '](' + x.url + ')' : t) + (x.isNew ? ' [new]' : '') + (srcTail(x) ? ' — ' + srcTail(x) : '');
     }).join('\n'));
     if ((n.specialists || []).length) {
       out.push('## Council members');
@@ -504,5 +559,5 @@
     document.head.insertBefore(tag, document.head.firstChild);
   }
 
-  var api = window.QDAnswer = { html: toHtml, page: page, markdown: markdown, pdfBlob: pdfBlob, download: download, press: press, label: MODE_LABEL, resolve: null };
+  var api = window.QDAnswer = { html: toHtml, page: page, markdown: markdown, pdfBlob: pdfBlob, download: download, press: press, newPapers: newPapers, label: MODE_LABEL, resolve: null };
 })();

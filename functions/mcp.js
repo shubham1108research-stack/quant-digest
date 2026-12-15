@@ -115,7 +115,7 @@ const TOOLS = [
   {
     name: "suggest_papers",
     title: "Suggest papers to add",
-    description: "Propose papers found OUTSIDE the archive (alphaXiv, Scite, OpenAlex) for the owner "
+    description: "Propose papers found OUTSIDE the archive (OpenAlex, arXiv, Crossref, Semantic Scholar, the web) for the owner "
       + "to review on the site, where an Add button ingests them. Does not add anything. Check each "
       + "with get_paper first; only propose papers the archive does not have. id must be "
       + "doi:<doi> (lower case) or arxiv:<id>.",
@@ -125,7 +125,7 @@ const TOOLS = [
         id: { type: "string" }, title: { type: "string" }, year: { type: "string" },
         venue: { type: "string" }, url: { type: "string" },
         why: { type: "string", description: "One line: why it is worth adding." },
-        source: { type: "string", description: "Where it was found: alphaxiv, scite, openalex." },
+        source: { type: "string", description: "Where it was found: openalex, arxiv, crossref, semanticscholar, alphaxiv, scite, web." },
       }, required: ["id", "title"], additionalProperties: false } },
     }, required: ["papers"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

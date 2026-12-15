@@ -4,8 +4,8 @@
 //
 // Data: /m/feed.json (last 30 days, written by portal.build), monthly.json,
 // nber.json and classics.json (lazy, the same files the desktop site reads),
-// /api/msearch (keyword search over the whole archive, no model), /api/ask
-// mode 'outside' (OpenAlex + arXiv lookup, no model) and mode 'ingest' (queues
+// /api/msearch (keyword search over the whole archive, no model), outside.js
+// (OpenAlex, Crossref, Semantic Scholar, arXiv; no model), /api/ask mode 'ingest' (queues
 // the ingest workflow), /api/council and /api/routine-key (private KV), and
 // /api/saved. Nothing here calls a language model: Ask puts requests on
 // the private queue, which a scheduled Claude routine answers on your plan.
@@ -200,8 +200,9 @@
     var s = x.score != null ? Math.round(x.score) : null;
     var top = s != null
       ? '<span class="sc" style="color:' + band(s) + '">' + s + '</span>'
+      : x._outside ? '<span class="ntag">not in archive' + (x.cites ? ' · ' + fmtN(x.cites) + ' cites' : '') + '</span>'
       : x.cites ? '<span class="ntag">' + fmtN(x.cites) + ' cites</span>'
-      : '<span class="ntag">' + (isPrac(x) ? 'practitioner' : x._outside ? 'not in archive' : x.wp ? 'NBER ' + esc(x.wp) : 'not scored') + '</span>';
+      : '<span class="ntag">' + (isPrac(x) ? 'practitioner' : x.wp ? 'NBER ' + esc(x.wp) : 'not scored') + '</span>';
     var cap = [];
     if (x.has_fulltext) cap.push('full text');
     if (x.consensus_n > 1) cap.push(x.consensus_n + '× ' + (x.consensus_agree === false ? 'split' : 'agree'));
@@ -347,7 +348,7 @@
       '<button class="btn primary" type="submit">Search</button></form>';
     if (!LAST_Q) return html + '<div class="note">Searches the last ' + (FEED.window_days || 30) + ' days and the whole archive' +
       (FEED.n_total ? ' (' + fmtN(FEED.n_total) + ' papers)' : '') + ' by keyword. Then look outside the archive ' +
-      '(OpenAlex and arXiv) and add what is missing. No AI is used here.</div>';
+      '(OpenAlex, Crossref, Semantic Scholar, arXiv) and add what is missing. No AI is used here.</div>';
     var hits = localSearch(LAST_Q);
     var seen = {};
     hits.forEach(function (x) { seen[x.uid] = 1; });
@@ -361,17 +362,21 @@
       html += ah.length ? ah.map(function (x) { return row(x); }).join('') : '<div class="note">No archive match.</div>';
     }
     html += '<div class="group"><span>Outside the archive</span><span>' + (OUTSIDE && OUTSIDE.hits ? OUTSIDE.hits.length : '') + '</span></div>';
-    if (!OUTSIDE) html += '<button class="more-btn" data-act="outside">Search OpenAlex and arXiv</button>';
+    if (!OUTSIDE) html += '<button class="more-btn" data-act="outside">Search outside the archive</button>';
     else if (OUTSIDE.state === 'loading') html += '<div class="note"><span class="spin"></span>Looking outside…</div>';
     else if (OUTSIDE.state === 'error') html += '<div class="note">' + esc(OUTSIDE.msg) + '</div>';
-    else html += OUTSIDE.hits.length ? OUTSIDE.hits.map(outsideRow).join('') : '<div class="note">Nothing found outside.</div>';
+    else html += OUTSIDE.hits.length ? OUTSIDE.hits.map(outsideRow).join('') : '<div class="note">Nothing new found outside.</div>';
+    if (OUTSIDE && OUTSIDE.failed && OUTSIDE.failed.length) html += '<div class="note">Did not answer this time: ' + esc(OUTSIDE.failed.join(', ')) + '.</div>';
     return html;
   }
+  // One button for every paper from outside, wherever it is shown.
+  function addBtn(uid) {
+    if (!window.QDOutside || !window.QDOutside.addable(uid)) return '<span class="m">No DOI or arXiv id, so it cannot be added automatically.</span>';
+    var q = QUEUED[uid];
+    return '<button class="btn small' + (q ? '' : ' primary') + '" data-add="' + esc(uid) + '"' + (q ? ' disabled>Queued' : '>+ Add to archive') + '</button>';
+  }
   function outsideRow(x) {
-    var q = QUEUED[x.uid];
-    return row(x).replace(/<\/div>$/, '') +
-      '<div class="acts2" style="margin-top:10px"><button class="btn small' + (q ? '' : ' primary') + '" data-add="' + esc(x.uid) + '"' +
-      (q ? ' disabled>Queued' : '>+ Add to archive') + '</button></div></div>';
+    return row(x).replace(/<\/div>$/, '') + '<div class="acts2" style="margin-top:10px">' + addBtn(x.uid) + '</div></div>';
   }
   function runSearch(q) {
     LAST_Q = q; ARCHIVE = { state: 'loading' }; OUTSIDE = null; SHOW = {};
@@ -393,11 +398,18 @@
   }
   function runOutside() {
     var q = LAST_Q; OUTSIDE = { state: 'loading' }; renderTab('search');
-    api('/api/ask', { json: { mode: 'outside', q: q.slice(0, 300) } }).then(function (j) {
+    var known = {}, titles = {};
+    Object.keys(BYUID).forEach(function (k) {
+      if (BYUID[k]._outside) return;                          // found outside before: still not held
+      known[k.toLowerCase()] = 1; if (window.QDOutside) titles[window.QDOutside.titleKey(BYUID[k].title)] = 1;
+    });
+    (window.QDOutside ? window.QDOutside.search(q, { known: function (u) { return known[String(u).toLowerCase()]; }, titles: titles })
+      : Promise.reject(new Error('part of the app did not load; reopen it'))).then(function (j) {
       if (q !== LAST_Q) return;
-      var known = {}; Object.keys(BYUID).forEach(function (k) { known[k.toLowerCase()] = 1; });
-      OUTSIDE = { state: 'ok', hits: (j.hits || []).filter(function (h) { return h.uid && !known[String(h.uid).toLowerCase()]; })
-        .slice(0, 25).map(function (h) { h._outside = true; return remember(h); }) };
+      if (!j.hits.length && j.failed.length >= 4) throw new Error('no source answered');
+      OUTSIDE = { state: 'ok', failed: j.failed, hits: j.hits.slice(0, 25).map(function (h) {
+        h._outside = true; h.source = h.venue || h.via; h.date = h.year ? String(h.year) : ''; h.summary = h.abstract; return remember(h);
+      }) };
       renderTab('search');
     }).catch(function (e) {
       OUTSIDE = { state: 'error', msg: 'Outside search failed (' + errMsg(e) + ').' }; renderTab('search');
@@ -418,12 +430,17 @@
   }
   function addPaper(id, btn) {
     if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
-    return api('/api/ask', { json: { mode: 'ingest', ids: [id] } }).then(function () {
-      QUEUED[id] = Date.now(); store.set('qd_m_queued', QUEUED);
+    // remembered before it is sent, so a second press straight after carries it too
+    var ids = window.QDOutside ? window.QDOutside.withRecent(id, QUEUED, function (k) { return BYUID[k] && !BYUID[k]._outside; }) : [id];
+    var was = QUEUED[id];
+    QUEUED[id] = Date.now(); store.set('qd_m_queued', QUEUED);
+    return api('/api/ask', { json: { mode: 'ingest', ids: ids } }).then(function () {
       if (btn) { btn.textContent = 'Queued'; btn.classList.remove('primary'); }
       toast('Queued — it enters the archive on the next ingest run (a few minutes).');
       return true;
     }).catch(function (e) {
+      if (was) QUEUED[id] = was; else delete QUEUED[id];
+      store.set('qd_m_queued', QUEUED);
       if (btn) { btn.disabled = false; btn.textContent = '+ Add to archive'; }
       toast('Could not add: ' + errMsg(e), 6000);
       return false;
@@ -439,20 +456,20 @@
     'Use my Quant Digest connector (search_papers, get_paper, get_passages, related_papers) to work from my research archive.',
     'Search several phrasings before you answer, and read passages from the papers you lean on most.',
     'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.',
-    'Also search outside the archive with the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
+    'Always search outside the archive too, for papers it does not hold: web search, and the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
     'Never add papers yourself: at the end, call suggest_papers once with the [new] papers worth adding (id doi:... or arxiv:..., title, year, why), so I can review them on my site.'];
   var CLAUDE_TASK = {
     analyse: 'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
     council: 'Task: run a research council on the question below with five roles. Round 1, each role states its own view independently, with its own archive searches and cited papers, before reading any other: the Lead Researcher (frames the question, strongest evidence-based case), the Economist (mechanism, risk premium or behavioural story, regime dependence), the Statistician (data snooping, sample length, look-ahead, out-of-sample and post-publication decay) and the Trader (costs, capacity, turnover, crowding, drawdowns, fit with trend and carry). Round 2, each of those four rebuts the others in a short paragraph. Then the Moderator checks the disputed claims in the archive and gives a verdict with confidence, the rulings on each disagreement, open questions and next steps.',
     build: 'Task: write a research note for building what is described below, as a downloadable Markdown document: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.',
-    litreview: 'Task: a literature review of the topic below, from the archive. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'
+    litreview: 'Task: a literature review of the topic below, from the archive and from outside it. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'
   };
   var MODES = [['analyse', 'Analyse'], ['council', 'Council'], ['build', 'Build'], ['litreview', 'Lit review']];
   var MODE_HINT = {
-    analyse: 'Claude answers from your archive with the Quant Digest connector, citing papers.',
-    council: 'Five separate agents argue it out, then a moderator rules.',
+    analyse: 'Claude answers from your archive and looks outside it for new papers, citing both.',
+    council: 'Five separate agents argue it out, from your archive and new papers outside it, then a moderator rules.',
     build: 'A research note for building it: data, method, pseudocode, validation, traps.',
-    litreview: 'A ranked, themed reading list from the archive, with the gaps.'
+    litreview: 'A ranked, themed reading list from the archive and outside it, with the gaps.'
   };
   var ASK_MODE = store.get('qd_m_askmode', 'analyse');
   var DRAFT = store.get('qd_m_draft', '');
@@ -586,7 +603,12 @@
         (x.rebuttal ? '<div class="sec">Rebuttal</div>' + fmt(x.rebuttal) : '') + '</details>';
     }).join('');
     var dl = function (f, t) { return '<button class="btn small" data-cdl="' + esc(n.id) + '" data-fmt="' + f + '" aria-label="Download as ' + t + '">' + t + '</button>'; };
-    return fmt(n.verdict) + sp +
+    var nw = window.QDAnswer && window.QDAnswer.newPapers ? window.QDAnswer.newPapers(n) : [];
+    var news = nw.length ? '<div class="sec">New papers in this answer (' + nw.length + ') · not in your archive</div>' + nw.map(function (x) {
+      return '<div class="card"><div class="q">' + (/^https?:/i.test(x.url) ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.title) + '</a>' : esc(x.title)) + '</div>' +
+        (x.year ? '<div class="m">' + esc(x.year) + '</div>' : '') + '<div class="acts2">' + addBtn(x.uid) + '</div></div>';
+    }).join('') : '';
+    return fmt(n.verdict) + sp + news +
       '<div class="acts2 dls"><span class="m" style="flex:1 0 100%">' + (n.cited_uids || []).length + ' papers cited' + (window.QDAnswer ? ' · save a copy:' : '') + '</span>' +
       (window.QDAnswer ? dl('pdf', 'PDF') + dl('md', '.md') + dl('html', 'HTML') : '') + '<span style="flex:1"></span>' +
       '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
@@ -716,7 +738,7 @@
     var sl = (x.sleeves || []).filter(function (k) { return k !== 'other'; })
       .map(function (k) { return '<span class="chip">' + esc(sleeveLabel(k)) + '</span>'; }).join('');
     var kick = [src(x), String(x.date || x.seen || '').slice(0, 10), x.topic].filter(Boolean).join(' · ');
-    var canAdd = x._outside && x.uid && !QUEUED[x.uid];
+    var canAdd = x._outside && !QUEUED[x.uid] && window.QDOutside && window.QDOutside.addable(x.uid);
     return '<div class="pbar"><button data-act="back" aria-label="Back">‹ Back</button>' +
       (x.url ? '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' + (isSaved(x) ? '★' : '☆') + '</button>' : '') + '</div>' +
       '<div class="pbody"><div class="kick">' + esc(kick) + '</div>' +

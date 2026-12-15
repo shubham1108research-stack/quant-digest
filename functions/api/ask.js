@@ -846,12 +846,21 @@ async function openalex(q, env) {
 async function arxivSearch(q) {
   // q-fin only, for the same reason: an unrestricted arXiv search on a finance
   // question returns whatever ML paper happens to share the vocabulary.
-  const u = "http://export.arxiv.org/api/query?search_query=" +
-            encodeURIComponent("cat:q-fin* AND all:" + q) +
-            "&start=0&max_results=" + OUTSIDE_N + "&sortBy=relevance";
-  const r = await fetch(u);
-  if (!r.ok) throw new Error("arxiv " + r.status);
-  const xml = await r.text();
+  // Every word in one all: clause each. "all:carry trade crash" applied the
+  // field to the first word only. All words must match; if that finds next to
+  // nothing, any of them may, and the page ranks what comes back.
+  const words = q.toLowerCase().split(/[^a-z0-9-]+/).filter((w) => w.length > 2).slice(0, 8);
+  if (!words.length) return [];
+  const ask = async (op) => {
+    const u = "https://export.arxiv.org/api/query?search_query=" +
+              encodeURIComponent("cat:q-fin* AND (" + words.map((w) => "all:" + w).join(op) + ")") +
+              "&start=0&max_results=" + OUTSIDE_N + "&sortBy=relevance";
+    const r = await fetch(u, { headers: { "user-agent": "quant-digest (portal ask)" } });
+    if (!r.ok) throw new Error("arxiv " + r.status);
+    return await r.text();
+  };
+  let xml = await ask(" AND ");
+  if ((xml.match(/<entry>/g) || []).length < 3 && words.length > 1) xml = await ask(" OR ");
   const out = [];
   // Atom, and a Worker has no DOM parser. The entries are flat and regular
   // enough that scanning them is honest here, not a shortcut that will rot.
@@ -888,8 +897,13 @@ async function arxivSearch(q) {
 
 // Both sources are raced, and one failing is not fatal -- a partial outside
 // view still beats none, and this runs on every question that asks for it.
-async function outside(q, env) {
-  const rs = await Promise.allSettled([openalex(q, env), arxivSearch(q)]);
+// The page (docs/m/outside.js) calls OpenAlex, Crossref and Semantic Scholar
+// itself and asks here for `only` what a browser cannot reach, or as a second
+// try. With no `only`, both run, as before.
+async function outside(q, env, only) {
+  const jobs = { openalex: () => openalex(q, env), arxiv: () => arxivSearch(q) };
+  const names = (Array.isArray(only) ? only : []).filter((n) => Object.hasOwn(jobs, n));
+  const rs = await Promise.allSettled((names.length ? names : Object.keys(jobs)).map((n) => jobs[n]()));
   const seen = new Set(), hits = [];
   for (const r of rs) {
     if (r.status !== "fulfilled") continue;
@@ -924,9 +938,11 @@ async function ingest(ids, env) {
   if (!env.GH_TOKEN) throw new Error("GH_TOKEN is not set on this Pages project");
   const repo = env.GH_REPO || "shubham1108research-stack/quant-digest";
   const clean = ids.map((s) => String(s).trim())
-                   .filter((s) => /^(doi:|arxiv:)[\w./:+-]+$/i.test(s))
+                   // brackets, ; and <> are part of many older journal DOIs,
+                   // e.g. 10.1016/0304-405X(93)90023-5
+                   .filter((s) => s.length <= 200 && /^(doi:10\.\d{4,9}\/[\w./:+()<>;-]+|arxiv:[\w./-]+)$/i.test(s))
                    .slice(0, 25);
-  if (!clean.length) throw new Error("no valid doi:/arxiv: ids supplied");
+  if (!clean.length) throw new Error("that paper has no DOI or arXiv id the archive can add it by");
   const r = await fetch(
     "https://api.github.com/repos/" + repo + "/actions/workflows/ingest-one.yml/dispatches",
     { method: "POST",
@@ -1053,7 +1069,17 @@ export async function onRequestPost({ request, env }) {
       return json({ answer: a.text, model: a.model, tried: a.tried });
     }
     if (body.mode === "outside") {
-      return json(await outside(q, env));
+      // Semantic Scholar throttles keyless callers hard. If its (free) key is
+      // set on this Pages project, this is the page's second try; the reply is
+      // passed through and parsed by the page, which knows the shape already.
+      if (Array.isArray(body.only) && body.only[0] === "s2") {
+        if (!env.S2_API_KEY) return json({ hits: [], failed: ["s2: no key set"] });
+        const r = await fetch("https://api.semanticscholar.org/graph/v1/paper/search?limit=15"
+          + "&fieldsOfStudy=Economics,Business&fields=title,year,venue,abstract,externalIds,citationCount,authors,url,isOpenAccess"
+          + "&query=" + encodeURIComponent(q), { headers: { "x-api-key": env.S2_API_KEY } });
+        return json(r.ok ? { hits: [], failed: [], s2: await r.json() } : { hits: [], failed: ["s2 " + r.status] });
+      }
+      return json(await outside(q, env, body.only));
     }
     if (body.mode === "ingest") {
       const ids = Array.isArray(body.ids) ? body.ids : [];
