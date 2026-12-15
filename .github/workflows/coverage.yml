@@ -12,6 +12,15 @@ name: Data Coverage Audit
 
 on:
   workflow_dispatch:
+    inputs:
+      report:
+        description: "audit; or gap: count papers missing from a past window; or lists: preview a rebuild of the monthly lists"
+        type: choice
+        options: [audit, gap, lists]
+        default: audit
+      range:
+        description: "gap: two dates. lists: months"
+        default: "2026-08-26 2026-12-12"
   schedule:
     # Weekly, so coverage becomes a trend rather than a one-off measurement.
     - cron: "17 6 * * 1"
@@ -22,7 +31,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -38,9 +47,25 @@ jobs:
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: python tools/dbsync.py pull
 
+      # Free sources only, no model, nothing stored.
+      - name: Count papers missing from a past window
+        if: ${{ inputs.report == 'gap' }}
+        env:
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+          RANGE: ${{ inputs.range }}
+        run: python tools/count_gap.py $RANGE
+
+      - name: Preview a rebuild of the monthly lists
+        if: ${{ inputs.report == 'lists' }}
+        env:
+          RANGE: ${{ inputs.range }}
+        run: python tools/monthly_lists.py rebuild $RANGE --dry-run
+
       # docs/ft lives in R2 as well, and the parsed-full-text row is wrong
       # without it -- it would report zero rather than "not fetched".
       - name: Fetch the full-text corpus
+        if: ${{ inputs.report == '' || inputs.report == 'audit' }}
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -49,12 +74,15 @@ jobs:
         run: python tools/dbsync.py ftpull
 
       - name: Audit
+        if: ${{ inputs.report == '' || inputs.report == 'audit' }}
         run: python tools/coverage.py
 
       - name: Machine-readable copy
+        if: ${{ inputs.report == '' || inputs.report == 'audit' }}
         run: python tools/coverage.py --json > coverage.json
 
       - uses: actions/upload-artifact@v4
+        if: ${{ inputs.report == '' || inputs.report == 'audit' }}
         with:
           name: coverage
           path: coverage.json
