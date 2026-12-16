@@ -80,3 +80,21 @@ jobs:
           for i in items[:8]:
               print("   %s" % (i.get("title") or "")[:76])
           EOF
+
+      # The weekly Macro Quant Digest: how many editions are in the mailbox and
+      # how many of their papers the archive lacks. Pulls state.db to compare,
+      # never pushes it, and --dry-run writes nothing. Counts only in the log.
+      - name: Fetch state.db (read-only)
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+      - name: Weekly digest editions (dry run)
+        env:
+          FEED_IMAP_HOST: ${{ secrets.FEED_IMAP_HOST }}
+          FEED_IMAP_USER: ${{ secrets.FEED_IMAP_USER }}
+          FEED_IMAP_PASS: ${{ secrets.FEED_IMAP_PASS }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+        run: python tools/weekly_digest.py --dry-run --all

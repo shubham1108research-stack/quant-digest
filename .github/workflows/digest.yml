@@ -104,6 +104,22 @@ jobs:
         continue-on-error: true
         run: python tools/tags.py
 
+      # The weekly Macro Quant Digest email (a separate Claude routine): store
+      # each new edition for the Weekly tab and add the papers it lists that
+      # the archive does not hold, through the same resolver as "+ Add".
+      # Only mail from GMAIL_ADDRESS / FEED_IMAP_USER is read; logs are counts.
+      - name: Read weekly digest editions
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          FEED_IMAP_HOST: ${{ secrets.FEED_IMAP_HOST }}
+          FEED_IMAP_USER: ${{ secrets.FEED_IMAP_USER }}
+          FEED_IMAP_PASS: ${{ secrets.FEED_IMAP_PASS }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+        run: python tools/weekly_digest.py
+
       - name: Install Playwright Chromium (for AQR/Man/RA house research)
         run: python -m playwright install --with-deps chromium
 

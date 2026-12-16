@@ -149,6 +149,7 @@ docs/connector/
 
 # The phone site's feed (portal._write_mobile_feed), rebuilt every deploy.
 docs/m/feed.json
+docs/weekly.json
 
 # sha of the portal lists as pulled from R2 (tools/dbsync.py)
 .lists.base.json
