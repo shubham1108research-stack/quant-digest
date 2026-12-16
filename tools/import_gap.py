@@ -20,6 +20,7 @@ Prints counts, never titles: Actions logs are public.
 import argparse
 import collections
 import datetime as dt
+import hashlib
 import os
 import pathlib
 import sys
@@ -68,6 +69,21 @@ def collect(con, lo, hi):
             pool.append(it)          # a repeat uid goes on: filter_new merges it
         log(f"[gap] {name}: {new:,} new")
     return store.filter_new(con, pool), failed
+
+
+def fingerprint(con, upto=None):
+    """{table: (last rowid, sha of every row up to it)}: proof that the import
+    only ADDED rows and altered nothing that was there."""
+    out = {}
+    for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                            "AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
+        last = upto[t][0] if upto else con.execute(
+            f'SELECT coalesce(max(rowid), 0) FROM "{t}"').fetchone()[0]
+        h = hashlib.sha256()
+        for row in con.execute(f'SELECT rowid, * FROM "{t}" WHERE rowid<=? ORDER BY rowid', (last,)):
+            h.update(repr(row).encode("utf-8", "surrogatepass"))
+        out[t] = (last, h.hexdigest())
+    return out
 
 
 def enrich(items):
@@ -126,6 +142,7 @@ def main():
     if a.dry_run:
         log("[gap] dry run: nothing saved")
         return
+    was = fingerprint(con)
     store.save(con, fresh)
     for it in fresh:
         con.execute("UPDATE items SET first_seen=? WHERE uid=?",
@@ -133,7 +150,10 @@ def main():
     con.commit()
     after = con.execute("SELECT count(*) FROM items").fetchone()[0]
     assert after - before == len(fresh), (before, after, len(fresh))
-    log(f"[gap] saved: {before:,} -> {after:,} rows")
+    if fingerprint(con, was) != was:
+        sys.exit("[gap] STOP: a row that already existed has changed. Nothing will be stored.")
+    log(f"[gap] saved: {before:,} -> {after:,} rows; every existing row in "
+        f"{len(was)} tables is unchanged")
 
     months = sorted(by)
     nber = monthly._load(monthly.NBER, {})
