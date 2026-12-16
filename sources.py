@@ -565,6 +565,11 @@ def practitioner(log) -> list[dict]:
             raw = e.get("description", "") or e.get("summary", "")
             authors, abstract = _split_byline(raw, _clean(e.get("author", "")))
             title = re.sub(r"^FEDS (Note|Paper):\s*", "", _clean(e.get("title", "")))
+            # a title reused every week would count as one post: the archive
+            # knows a blog post by its title
+            if d and re.fullmatch(r"(weekly|monthly|recent)\b.*\b(recap|research|roundup)",
+                                  title, re.I):
+                title += f" ({d.date().isoformat()})"
             if label not in config.PRACTITIONER_UNFILTERED:
                 if not title or re.search(config.PRACTITIONER_SKIP, title, re.I):
                     continue
