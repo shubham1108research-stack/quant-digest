@@ -21,6 +21,7 @@ import pathlib
 import re
 import sys
 import time
+from email.utils import parsedate_to_datetime
 
 import feedparser
 import requests
@@ -82,9 +83,12 @@ def journals(lo, hi, table):
     out = []
     for label, issn in table.items():
         try:
-            out += crossref(f"journals/{issn}/works",
-                            f"from-created-date:{lo},until-created-date:{hi}",
-                            f"journal:{label}")
+            got = crossref(f"journals/{issn}/works",
+                           f"from-created-date:{lo},until-created-date:{hi}",
+                           f"journal:{label}")
+            for it in got:
+                it["tier"] = "T1" if label in config.JOURNALS_T1 else "T2"
+            out += got
         except Exception as e:                        # noqa: BLE001
             note(f"journal {label}: {e}")
     return out
@@ -106,23 +110,34 @@ def ssrn(lo, hi):
 
 def arxiv(lo, hi):
     """OAI-PMH, which arXiv provides for bulk listing and does not throttle the
-    way it does the search API. Window is on the CREATED date."""
+    way it does the search API.
+
+    arXivRaw, for its version history: the date that matters is v1's. The plain
+    "arXiv" format's <created> moves when a paper is revised, so a March paper
+    revised in November was counted, and would have been filed, as November's."""
     out, token, n = [], None, 0
     while True:
         p = ({"verb": "ListRecords", "resumptionToken": token} if token else
-             {"verb": "ListRecords", "metadataPrefix": "arXiv", "set": "q-fin",
+             {"verb": "ListRecords", "metadataPrefix": "arXivRaw", "set": "q-fin",
               "from": lo})
         x = get("https://oaipmh.arxiv.org/oai", p).text
         for rec in re.findall(r"<record>.*?</record>", x, re.S):
             f = lambda t: (re.search(rf"<{t}>(.*?)</{t}>", rec, re.S) or ["", ""])[1]
-            if not lo <= f("created") <= hi:
+            v1 = re.search(r'<version version="v1">\s*<date>(.*?)</date>', rec, re.S)
+            if not v1:
+                continue
+            day = parsedate_to_datetime(v1[1].strip()).date().isoformat()
+            if not lo <= day <= hi:
                 continue
             if not set(f("categories").split()) & set(config.ARXIV_CATS):
                 continue
             aid = f("id")
+            who = re.split(r",\s*|\s+and\s+", re.sub(r"\([^()]*\)", "", f("authors")))
             out.append({"title": sources._clean(f("title")), "arxiv_id": aid,
-                        "url": f"http://arxiv.org/abs/{aid}", "date": f("created"),
-                        "source": "arxiv", "abstract": sources._clean(f("abstract"))})
+                        "authors": sources._clean(", ".join(w for w in who[:4] if w)),
+                        "url": f"http://arxiv.org/abs/{aid}", "date": day,
+                        "source": "arxiv", "section": 2,
+                        "abstract": sources._clean(f("abstract"))})
         n += 1
         m = re.search(r"<resumptionToken[^>]*>([^<]+)</resumptionToken>", x)
         if not m or n > 60:
@@ -191,6 +206,8 @@ def watched(lo, hi):
                              "sort": "publication_date:desc"}, pages=10)
         except Exception as e:                        # noqa: BLE001
             note(f"watched authors: {type(e).__name__}")
+    for it in out:                                    # same labels as sources.watchlist
+        it.update(source="watchlist", section=2, watchlist=True)
     return out
 
 
@@ -224,22 +241,45 @@ def blogs(lo, hi):
         config.LOOKBACK_DAYS = keep
 
 
-def main():
-    lo, hi = sys.argv[1], sys.argv[2]
-    con = store.connect()
+def held(con):
+    """(uids, normalised titles) of everything in the archive."""
     uids, titles = set(), set()
     for uid, title in con.execute("SELECT uid, title FROM items"):
         uids.add(uid)
         titles.add(store.norm_title(title))
-    print(f"archive: {len(uids):,} papers (retired ones count as held)\nwindow: {lo} to {hi}")
+    return uids, titles
 
-    steps = [
+
+def usable(it, name, lo, hi):
+    """A real, in-scope paper dated inside the window?"""
+    # NBER dates are the 1st of the month; the query bounded them
+    if not (name == "NBER" or lo <= str(it.get("date"))[:10] <= hi):
+        return False
+    if it.get("_reject") or not store.norm_title(it.get("title")) or scoring.is_junk(it["title"]):
+        return False
+    return not scoring.off_scope(it["title"], it.get("abstract", ""),
+                                 it.get("source", ""), it.get("doi") or "")
+
+
+def core_steps(lo, hi):
+    """The main sources: what tools/import_gap.py imports."""
+    return [
         ("NBER", "core", lambda: sources.nber(note, start=lo, end=hi)),
         ("arXiv q-fin", "core", lambda: arxiv(lo, hi)),
         ("Journals", "core", lambda: journals(lo, hi, {**config.JOURNALS_T1, **config.JOURNALS_T2})),
         ("PM Research journals", "core", lambda: journals(lo, hi, config.PMR_JOURNALS)),
         ("SSRN (finance queries)", "core", lambda: ssrn(lo, hi)),
         ("Watched authors", "core", lambda: watched(lo, hi)),
+    ]
+
+
+def main():
+    lo, hi = sys.argv[1], sys.argv[2]
+    con = store.connect()
+    uids, titles = held(con)
+    print(f"archive: {len(uids):,} papers (retired ones count as held)\nwindow: {lo} to {hi}")
+
+    steps = core_steps(lo, hi) + [
         ("Blogs", "blogs", lambda: blogs(lo, hi)),
         ("Semantic Scholar", "broad", lambda: s2(lo, hi)),
         ("OpenAlex repositories", "broad", lambda: preprints(lo, hi)),
@@ -257,15 +297,9 @@ def main():
             continue
         uniq = {}
         for it in got:
-            t = store.norm_title(it.get("title"))
-            # NBER dates are the 1st of the month; the query bounded them
-            in_win = name == "NBER" or lo <= str(it.get("date"))[:10] <= hi
-            if it.get("_reject") or not t or scoring.is_junk(it["title"]) or not in_win:
-                continue
-            if scoring.off_scope(it["title"], it.get("abstract", ""),
-                                 it.get("source", ""), it.get("doi") or ""):
-                continue
-            uniq.setdefault(store.make_uid(it), (t, str(it.get("date"))[:7]))
+            if usable(it, name, lo, hi):
+                uniq.setdefault(store.make_uid(it), (store.norm_title(it["title"]),
+                                                     str(it.get("date"))[:7]))
         miss = {u: v for u, v in uniq.items() if u not in uids and v[0] not in titles}
         new = 0
         for u, (t, m) in miss.items():

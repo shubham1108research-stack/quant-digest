@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       report:
-        description: "audit; or gap: count papers missing from a past window; or lists: preview a rebuild of the monthly lists"
+        description: "audit; or gap: count papers missing from a past window; lists: preview a rebuild of the monthly lists; import-preview: what Import Missing Papers would add, and its embedding cost"
         type: choice
-        options: [audit, gap, lists]
+        options: [audit, gap, lists, import-preview]
         default: audit
       range:
         description: "gap: two dates. lists: months"
@@ -55,6 +55,14 @@ jobs:
           S2_API_KEY: ${{ secrets.S2_API_KEY }}
           RANGE: ${{ inputs.range }}
         run: python tools/count_gap.py $RANGE
+
+      - name: Preview the import of missing papers
+        if: ${{ inputs.report == 'import-preview' }}
+        env:
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+          RANGE: ${{ inputs.range }}
+        run: python tools/import_gap.py $RANGE --dry-run
 
       - name: Preview a rebuild of the monthly lists
         if: ${{ inputs.report == 'lists' }}

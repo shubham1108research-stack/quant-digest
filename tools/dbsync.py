@@ -40,6 +40,7 @@ import sys
 DB = pathlib.Path("state.db")
 KEY = "state.db"
 PREV = "state.db.prev"
+DB_BASE = pathlib.Path(".state.base")     # ETag of state.db as pulled
 # A healthy database is tens of MB. Anything far below that is a truncated
 # download, an empty file created by a crashed run, or a fresh schema with no
 # rows -- none of which should ever replace a good copy.
@@ -107,6 +108,7 @@ def pull(args):
     cli = _client(cfg)
     tmp = DB.with_suffix(".db.part")
     try:
+        DB_BASE.write_text(cli.head_object(Bucket=cfg["R2_BUCKET"], Key=KEY)["ETag"])
         cli.download_file(cfg["R2_BUCKET"], KEY, str(tmp))
     except Exception as e:                          # noqa: BLE001
         # Absent object on a first run is fine; anything else must be loud,
@@ -138,6 +140,11 @@ def push(args):
         log(f"[dbsync] REFUSING to push: {why}")
         return 1
     cli = _client(cfg)
+    if getattr(args, "if_unchanged", False):
+        live = cli.head_object(Bucket=cfg["R2_BUCKET"], Key=KEY)["ETag"]
+        if not DB_BASE.exists() or DB_BASE.read_text() != live:
+            log(f"[dbsync] REFUSING to push: {KEY} changed since this run pulled it")
+            return 1
     try:                                            # keep one version back
         cli.copy_object(Bucket=cfg["R2_BUCKET"], Key=PREV,
                         CopySource={"Bucket": cfg["R2_BUCKET"], "Key": KEY})
@@ -636,6 +643,8 @@ def main():
                                        "pdfpull", "pdfpush"))
     ap.add_argument("--allow-shrink", action="store_true",
                     help="ftpush: permit an archive smaller than the live one")
+    ap.add_argument("--if-unchanged", action="store_true",
+                    help="push: refuse if state.db was replaced since the pull")
     args = ap.parse_args()
     return {"pull": pull_all, "push": push_all,
             "listpull": listpull, "listpush": listpush, "status": status, "rollback": rollback,
