@@ -16,6 +16,7 @@ key of docs/classics.json.
 import datetime as dt
 import json
 import pathlib
+import re
 
 import backfill
 import config
@@ -121,22 +122,65 @@ def _archive_items(con) -> list[dict]:
     out = []
     for (meta,) in con.execute("SELECT meta FROM items"):
         try:
-            out.append(json.loads(meta))
+            m = json.loads(meta)
         except Exception:                              # noqa: BLE001
-            pass
+            continue
+        # tools/prune.py took it out of everything the reader sees
+        if not m.get("retired"):
+            out.append(m)
     return out
+
+
+def rebuild(con, monthly, months, log) -> None:
+    """Fill `months` from papers already archived, on the scores they already
+    have. No fetching and no LLM, so it is free and can be re-run at will."""
+    items = _archive_items(con)
+    for m in months:
+        pool = [it for it in items if _month_of(it) == m]
+        entries = scoring.composite_entries(pool, config.MONTHLY_TOP_N)
+        # never shrink a list: months the backfill scored in full live only in
+        # monthly.json, and the archive may hold fewer of their papers
+        if entries and len(entries) >= len(monthly.get(m) or []):
+            monthly[m] = entries
+        log(f"[monthly] {m}: {len(entries)} picks from {len(pool)} archived "
+            f"papers; list has {len(monthly.get(m) or [])}")
+
+
+def rebuild_nber(con, data, months, log) -> None:
+    """The same for the NBER tab: archived NBER working papers by month. Only
+    adds papers, so rows carrying citation counts are kept as they are."""
+    have = {m: {x.get("wp") or x.get("url") for x in data.get(m) or []}
+            for m in months}
+    for it in _archive_items(con):
+        m = _month_of(it)
+        hit = re.search(r"10\.3386/(w\d+)", str(it.get("doi") or "").lower()) \
+            or re.search(r"nber\.org/papers/(w\d+)", str(it.get("url") or "").lower())
+        if m not in have or not hit or hit.group(1) in have[m]:
+            continue
+        wp = hit.group(1)
+        have[m].add(wp)
+        data.setdefault(m, []).append({
+            "uid": store.make_uid(it), "title": it.get("title", ""),
+            "authors": it.get("authors", ""),
+            "url": f"https://www.nber.org/papers/{wp}", "date": it.get("date", ""),
+            "abstract": (it.get("abstract") or "")[:400], "wp": wp})
+    for m in months:
+        if data.get(m):
+            data[m].sort(key=lambda x: x.get("wp") or "", reverse=True)
+        log(f"[nber] {m}: {len(data.get(m) or [])} papers")
 
 
 def refresh_present(con, fresh, monthly, log) -> None:
     """Recompute the CURRENT calendar month's top-20 from the archive's stored
-    scores. Only the current month -- earlier months are filled fully by the
-    backward backfill (Crossref), not from the sparse 30-day digest window."""
-    m = _this_month()
-    items = [it for it in _archive_items(con) if _month_of(it) == m]
-    entries = scoring.composite_entries(items, config.MONTHLY_TOP_N)
-    if entries:
-        monthly[m] = entries
-        log(f"[monthly] {m} (present): {len(entries)} picks from {len(items)} items")
+    scores, and the month before it: papers are scored after the digest that
+    collects them, so the last days of a month are only scored in the next.
+    Every month since the 2026 collection gap is refreshed too, because those
+    papers were imported late and are scored a few hundred a day. Months before
+    that were filled by the backward backfill (Crossref) and are left alone."""
+    months = [_this_month()]
+    while months[0] > config.LISTS_FROM_ARCHIVE_SINCE:
+        months.insert(0, _prev_month(months[0]))
+    rebuild(con, monthly, months, log)
 
 
 def promote_seminal(fresh, log) -> None:

@@ -13,9 +13,8 @@ concurrency:
   # NOT the state-db group. GitHub keeps only ONE pending run per group, so
   # queueing this behind a six-hour rescore meant the next queued run cancelled
   # it -- which is exactly what happened to the three-pane portal deploy. And it
-  # does not need the lock: the group exists to stop concurrent COMMITS of a
-  # binary file, and this workflow has no commit step at all. embed.py writes
-  # state.db on the runner, but that checkout is discarded, so nothing races.
+  # does not need the lock, because it only READS state.db: it stores nothing
+  # back, so it cannot overwrite what a running digest adds.
   group: deploy-portal
   cancel-in-progress: true
 
@@ -70,14 +69,8 @@ jobs:
           npx --yes wrangler@3 pages deploy docs \
             --project-name=quant-digest --branch=master --commit-dirty=true
 
-      # always: a run killed at its timeout must still store what it wrote.
-      # dbsync refuses to push anything that fails a health check, because an
-      # object store keeps no history to roll back to.
-      - name: Store state.db
-        if: always()
-        env:
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-        run: python tools/dbsync.py push
+      # state.db is deliberately NOT stored. This job is outside the state-db
+      # lock (see above), so a deploy overlapping a digest or an import put back
+      # the copy it had pulled, over the papers that run had just added. All it
+      # could have to save is a few cached vectors, and the next digest or
+      # Semantic Index run makes those again.

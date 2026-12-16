@@ -4,11 +4,11 @@
 //
 // Data: /m/feed.json (last 30 days, written by portal.build), monthly.json,
 // nber.json and classics.json (lazy, the same files the desktop site reads),
-// /api/msearch (keyword search over the whole archive, no model), /api/ask
-// mode 'outside' (OpenAlex + arXiv lookup, no model) and mode 'ingest' (queues
+// /api/msearch (keyword search over the whole archive, no model), outside.js
+// (OpenAlex, Crossref, Semantic Scholar, arXiv; no model), /api/ask mode 'ingest' (queues
 // the ingest workflow), /api/council and /api/routine-key (private KV), and
-// /api/saved. Nothing here calls a language model: Ask hands questions to
-// claude.ai or to the offline council queue.
+// /api/saved. Nothing here calls a language model: Ask puts requests on
+// the private queue, which a scheduled Claude routine answers on your plan.
 (function () {
   'use strict';
 
@@ -64,6 +64,11 @@
     var t = $('toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toastT); toastT = setTimeout(function () { t.hidden = true; }, ms || 3800);
   }
+  // never fail silently: an unexpected script error shows as a toast
+  window.addEventListener('error', function (e) { toast('Something went wrong in the app: ' + String((e && e.message) || 'script error').slice(0, 140), 8000); });
+  window.addEventListener('unhandledrejection', function (e) {
+    var m = e && e.reason && (e.reason.message || e.reason); toast('Something went wrong in the app: ' + String(m || 'request failed').slice(0, 140), 8000);
+  });
   function copy(text) {
     try { if (navigator.clipboard) return navigator.clipboard.writeText(text).catch(function () {}); } catch (e) {}
     return Promise.resolve();
@@ -103,7 +108,14 @@
       opts.body = JSON.stringify(opts.json);
       delete opts.json;
     }
+    var ctl = null, timer = 0, tmo = opts.timeout;
+    if (opts.timeout && window.AbortController) {
+      ctl = new AbortController(); opts.signal = ctl.signal;
+      timer = setTimeout(function () { ctl.abort(); }, opts.timeout);
+    }
+    delete opts.timeout;
     return fetch(url, opts).then(function (r) {
+      clearTimeout(timer);
       var ct = r.headers.get('content-type') || '';
       if (r.type === 'opaqueredirect' || (r.redirected && ct.indexOf('json') < 0)) {
         banner('session'); throw new Error('signed out');
@@ -120,15 +132,23 @@
           throw err;
         });
     }, function () {
+      clearTimeout(timer);
+      if (ctl && ctl.signal.aborted) throw new Error('the server did not answer within ' + Math.round(tmo / 1000) + ' seconds');
       if (navigator.onLine === false) { banner('offline'); throw new Error('offline'); }
       banner('session'); throw new Error('signed out');
     });
   }
-  var previewMsg = 'This answers only on the main site address, not on a preview link.';
+  // The API answers only on the main address: _middleware.js refuses every
+  // other hostname (branch previews, deployment aliases) on purpose.
+  var MAIN_HOST = 'quant-digest-e62.pages.dev';
+  var ON_PREVIEW = location.hostname !== MAIN_HOST && /\.pages\.dev$/.test(location.hostname);
+  var previewMsg = 'preview links cannot reach the server (it accepts requests only on ' + MAIN_HOST + ', a security rule). Use the main address.';
   function errMsg(e) { return e.preview ? previewMsg : String(e.message || e).slice(0, 160); }
 
   // ------------------------------------------------------------- papers
   var BYUID = {};
+  // lets an answer link a paper it names only by this site's own id
+  if (window.QDAnswer) window.QDAnswer.resolve = function (uid) { return BYUID[uid] && BYUID[uid].url; };
   function norm(x) {
     if (!x) return x;
     if (!x.uid) x.uid = x.url ? 'u:' + x.url : 't:' + String(x.title || '').slice(0, 80);
@@ -180,8 +200,9 @@
     var s = x.score != null ? Math.round(x.score) : null;
     var top = s != null
       ? '<span class="sc" style="color:' + band(s) + '">' + s + '</span>'
+      : x._outside ? '<span class="ntag">not in archive' + (x.cites ? ' · ' + fmtN(x.cites) + ' cites' : '') + '</span>'
       : x.cites ? '<span class="ntag">' + fmtN(x.cites) + ' cites</span>'
-      : '<span class="ntag">' + (isPrac(x) ? 'practitioner' : x._outside ? 'not in archive' : x.wp ? 'NBER ' + esc(x.wp) : 'not scored') + '</span>';
+      : '<span class="ntag">' + (isPrac(x) ? 'practitioner' : x.wp ? 'NBER ' + esc(x.wp) : 'not scored') + '</span>';
     var cap = [];
     if (x.has_fulltext) cap.push('full text');
     if (x.consensus_n > 1) cap.push(x.consensus_n + '× ' + (x.consensus_agree === false ? 'split' : 'agree'));
@@ -220,7 +241,7 @@
 
   // ------------------------------------------------------------- Today
   var SEGS = [['recent', 'Recent'], ['desk', 'For the desk'], ['watched', 'Watched'],
-    ['prac', 'Practitioners'], ['monthly', 'Monthly'], ['nber', 'NBER']];
+    ['prac', 'Practitioners'], ['weekly', 'Weekly digest'], ['monthly', 'Monthly'], ['nber', 'NBER']];
   var SEG = store.get('qd_m_seg', 'recent');
   var SHOW_HIDDEN = false;
   var FEED_STATE = 'loading';     // loading | ok | error
@@ -260,6 +281,7 @@
   }
   function viewToday() {
     var html = segBar(SEGS, SEG, 'seg'), items = FEED.items;
+    if (SEG === 'weekly') return html + viewWeekly();
     if (SEG === 'monthly' || SEG === 'nber') {
       var L = LAZY[SEG];
       if (!L || L.state !== 'ok') { lazy(SEG, function () { if (TAB === 'today') renderTab('today'); }); return html + lazyNote(SEG); }
@@ -310,6 +332,43 @@
     return html;
   }
 
+  // The weekly Macro Quant Digest email, one edition at a time (weekly.json,
+  // built from the inbox by tools/weekly_digest.py). Papers the archive holds
+  // carry its score; the rest show "not in archive" and can be added.
+  var WK_SEC = { lead: 'Lead', t1: 'Tier 1', t2: 'Tier 2', t3: 'Tier 3', card: 'Cards', also: 'Also noted' };
+  function viewWeekly() {
+    var L = LAZY.weekly;
+    if (!L || L.state !== 'ok') { lazy('weekly', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('weekly'); }
+    var eds = (L.data && L.data.editions) || [];
+    if (!eds.length) return '<div class="note">No editions yet. They are read from the inbox on the next digest run.</div>';
+    var keys = eds.map(function (e) { return e.date; });
+    var cur = PICK.weekly && keys.indexOf(PICK.weekly) >= 0 ? PICK.weekly : keys[0];
+    var e = eds[keys.indexOf(cur)];
+    var have = e.items.filter(function (x) { return x.in_archive; }).length;
+    var html = '<label class="picker">Edition<select data-pick="weekly">' + keys.map(function (k, i) {
+      return '<option value="' + esc(k) + '"' + (k === cur ? ' selected' : '') + '>' + esc(k) +
+        (eds[i].window ? ' \u00b7 ' + esc(eds[i].window) : '') + '</option>';
+    }).join('') + '</select></label>' +
+      '<div class="dateline">Macro Quant Digest <span>\u00b7 ' + e.items.length + ' papers \u00b7 ' + have + ' in the archive</span></div>' +
+      (e.headline ? '<div class="note" style="padding-bottom:4px"><b>' + esc(e.headline) + '</b></div>' : '');
+    ['lead', 't1', 't2', 't3', 'card', 'also'].forEach(function (sec) {
+      var g = e.items.filter(function (x) { return x.section === sec; });
+      if (!g.length) return;
+      html += '<div class="group"><span>' + WK_SEC[sec] + '</span><span>' + g.length + '</span></div>' + g.map(function (x) {
+        if (x.in_archive && x.uid && BYUID[x.uid]) return row(BYUID[x.uid]);
+        var r = {}, k;
+        for (k in x) r[k] = x[k];
+        if (x.in_archive) r.section = x.a_section;
+        else {
+          r._outside = true; r.uid = x.id || ('u:' + x.url);
+          r.source = String(x.url || '').replace(/^https?:\/\//, '').split('/')[0];
+        }
+        return row(r);
+      }).join('');
+    });
+    return html;
+  }
+
   // ------------------------------------------------------------- Search
   var LAST_Q = '', ARCHIVE = null, OUTSIDE = null;   // {state, hits|msg}
   var QUEUED = store.get('qd_m_queued', {}) || {};
@@ -327,7 +386,7 @@
       '<button class="btn primary" type="submit">Search</button></form>';
     if (!LAST_Q) return html + '<div class="note">Searches the last ' + (FEED.window_days || 30) + ' days and the whole archive' +
       (FEED.n_total ? ' (' + fmtN(FEED.n_total) + ' papers)' : '') + ' by keyword. Then look outside the archive ' +
-      '(OpenAlex and arXiv) and add what is missing. No AI is used here.</div>';
+      '(OpenAlex, Crossref, Semantic Scholar, arXiv) and add what is missing. No AI is used here.</div>';
     var hits = localSearch(LAST_Q);
     var seen = {};
     hits.forEach(function (x) { seen[x.uid] = 1; });
@@ -341,17 +400,21 @@
       html += ah.length ? ah.map(function (x) { return row(x); }).join('') : '<div class="note">No archive match.</div>';
     }
     html += '<div class="group"><span>Outside the archive</span><span>' + (OUTSIDE && OUTSIDE.hits ? OUTSIDE.hits.length : '') + '</span></div>';
-    if (!OUTSIDE) html += '<button class="more-btn" data-act="outside">Search OpenAlex and arXiv</button>';
+    if (!OUTSIDE) html += '<button class="more-btn" data-act="outside">Search outside the archive</button>';
     else if (OUTSIDE.state === 'loading') html += '<div class="note"><span class="spin"></span>Looking outside…</div>';
     else if (OUTSIDE.state === 'error') html += '<div class="note">' + esc(OUTSIDE.msg) + '</div>';
-    else html += OUTSIDE.hits.length ? OUTSIDE.hits.map(outsideRow).join('') : '<div class="note">Nothing found outside.</div>';
+    else html += OUTSIDE.hits.length ? OUTSIDE.hits.map(outsideRow).join('') : '<div class="note">Nothing new found outside.</div>';
+    if (OUTSIDE && OUTSIDE.failed && OUTSIDE.failed.length) html += '<div class="note">Did not answer this time: ' + esc(OUTSIDE.failed.join(', ')) + '.</div>';
     return html;
   }
+  // One button for every paper from outside, wherever it is shown.
+  function addBtn(uid) {
+    if (!window.QDOutside || !window.QDOutside.addable(uid)) return '<span class="m">No DOI or arXiv id, so it cannot be added automatically.</span>';
+    var q = QUEUED[uid];
+    return '<button class="btn small' + (q ? '' : ' primary') + '" data-add="' + esc(uid) + '"' + (q ? ' disabled>Queued' : '>+ Add to archive') + '</button>';
+  }
   function outsideRow(x) {
-    var q = QUEUED[x.uid];
-    return row(x).replace(/<\/div>$/, '') +
-      '<div class="acts2" style="margin-top:10px"><button class="btn small' + (q ? '' : ' primary') + '" data-add="' + esc(x.uid) + '"' +
-      (q ? ' disabled>Queued' : '>+ Add to archive') + '</button></div></div>';
+    return row(x).replace(/<\/div>$/, '') + '<div class="acts2" style="margin-top:10px">' + addBtn(x.uid) + '</div></div>';
   }
   function runSearch(q) {
     LAST_Q = q; ARCHIVE = { state: 'loading' }; OUTSIDE = null; SHOW = {};
@@ -373,11 +436,18 @@
   }
   function runOutside() {
     var q = LAST_Q; OUTSIDE = { state: 'loading' }; renderTab('search');
-    api('/api/ask', { json: { mode: 'outside', q: q.slice(0, 300) } }).then(function (j) {
+    var known = {}, titles = {};
+    Object.keys(BYUID).forEach(function (k) {
+      if (BYUID[k]._outside) return;                          // found outside before: still not held
+      known[k.toLowerCase()] = 1; if (window.QDOutside) titles[window.QDOutside.titleKey(BYUID[k].title)] = 1;
+    });
+    (window.QDOutside ? window.QDOutside.search(q, { known: function (u) { return known[String(u).toLowerCase()]; }, titles: titles })
+      : Promise.reject(new Error('part of the app did not load; reopen it'))).then(function (j) {
       if (q !== LAST_Q) return;
-      var known = {}; Object.keys(BYUID).forEach(function (k) { known[k.toLowerCase()] = 1; });
-      OUTSIDE = { state: 'ok', hits: (j.hits || []).filter(function (h) { return h.uid && !known[String(h.uid).toLowerCase()]; })
-        .slice(0, 25).map(function (h) { h._outside = true; return remember(h); }) };
+      if (!j.hits.length && j.failed.length >= 4) throw new Error('no source answered');
+      OUTSIDE = { state: 'ok', failed: j.failed, hits: j.hits.slice(0, 25).map(function (h) {
+        h._outside = true; h.source = h.venue || h.via; h.date = h.year ? String(h.year) : ''; h.summary = h.abstract; return remember(h);
+      }) };
       renderTab('search');
     }).catch(function (e) {
       OUTSIDE = { state: 'error', msg: 'Outside search failed (' + errMsg(e) + ').' }; renderTab('search');
@@ -398,12 +468,17 @@
   }
   function addPaper(id, btn) {
     if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
-    return api('/api/ask', { json: { mode: 'ingest', ids: [id] } }).then(function () {
-      QUEUED[id] = Date.now(); store.set('qd_m_queued', QUEUED);
+    // remembered before it is sent, so a second press straight after carries it too
+    var ids = window.QDOutside ? window.QDOutside.withRecent(id, QUEUED, function (k) { return BYUID[k] && !BYUID[k]._outside; }) : [id];
+    var was = QUEUED[id];
+    QUEUED[id] = Date.now(); store.set('qd_m_queued', QUEUED);
+    return api('/api/ask', { json: { mode: 'ingest', ids: ids } }).then(function () {
       if (btn) { btn.textContent = 'Queued'; btn.classList.remove('primary'); }
       toast('Queued — it enters the archive on the next ingest run (a few minutes).');
       return true;
     }).catch(function (e) {
+      if (was) QUEUED[id] = was; else delete QUEUED[id];
+      store.set('qd_m_queued', QUEUED);
       if (btn) { btn.disabled = false; btn.textContent = '+ Add to archive'; }
       toast('Could not add: ' + errMsg(e), 6000);
       return false;
@@ -419,33 +494,85 @@
     'Use my Quant Digest connector (search_papers, get_paper, get_passages, related_papers) to work from my research archive.',
     'Search several phrasings before you answer, and read passages from the papers you lean on most.',
     'Cite every paper you use by title, year and uid. Where the archive does not cover something, say so rather than filling in from memory.',
-    'Also search outside the archive with the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
+    'Always search outside the archive too, for papers it does not hold: web search, and the alphaXiv and Scite connectors if they are connected. Label every paper you cite [archive] or [new] (check with get_paper), and weigh abstract-only [new] papers below archive papers with full text.',
     'Never add papers yourself: at the end, call suggest_papers once with the [new] papers worth adding (id doi:... or arxiv:..., title, year, why), so I can review them on my site.'];
   var CLAUDE_TASK = {
     analyse: 'Task: answer the question below. Lead with the answer, then the evidence paper by paper, then the caveats and where the papers disagree.',
     council: 'Task: run a research council on the question below with five roles. Round 1, each role states its own view independently, with its own archive searches and cited papers, before reading any other: the Lead Researcher (frames the question, strongest evidence-based case), the Economist (mechanism, risk premium or behavioural story, regime dependence), the Statistician (data snooping, sample length, look-ahead, out-of-sample and post-publication decay) and the Trader (costs, capacity, turnover, crowding, drawdowns, fit with trend and carry). Round 2, each of those four rebuts the others in a short paragraph. Then the Moderator checks the disputed claims in the archive and gives a verdict with confidence, the rulings on each disagreement, open questions and next steps.',
     build: 'Task: write a research note for building what is described below, as a downloadable Markdown document: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.',
-    litreview: 'Task: a literature review of the topic below, from the archive. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'
+    litreview: 'Task: a literature review of the topic below, from the archive and from outside it. Give a ranked list of the most relevant papers grouped by theme, one line each on why it matters (title, year, uid). Then how the themes connect, where the papers disagree, and the gaps the archive does not cover.'
   };
   var MODES = [['analyse', 'Analyse'], ['council', 'Council'], ['build', 'Build'], ['litreview', 'Lit review']];
   var MODE_HINT = {
-    analyse: 'Claude answers from your archive with the Quant Digest connector, citing papers.',
-    council: 'Five roles argue it out. In claude.ai it is one model playing five parts; /council in Claude Code runs five separate agents; Queue it lets the scheduled routine answer while you are offline.',
+    analyse: 'Claude answers from your archive and looks outside it for new papers, citing both.',
+    council: 'Five separate agents argue it out, from your archive and new papers outside it, then a moderator rules.',
     build: 'A research note for building it: data, method, pseudocode, validation, traps.',
-    litreview: 'A ranked, themed reading list from the archive, with the gaps.'
+    litreview: 'A ranked, themed reading list from the archive and outside it, with the gaps.'
   };
   var ASK_MODE = store.get('qd_m_askmode', 'analyse');
   var DRAFT = store.get('qd_m_draft', '');
-  var CIDX = null;               // {notes, queue, cands} or null while loading
+  var CIDX = null;               // {notes, queue, cands, keys} or null while loading
   var CFULL = {};
+  var BG_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Lit review', build: 'Build note', explain: 'Explain', implement: 'Implement' };
+  var CSIG = '', CPOLL = 0, CSTALE = false;
+  function busy(q) { return (q || []).some(function (r) { return r.status === 'queued' || r.status === 'running'; }); }
   function loadCouncil(force) {
-    if (CIDX && !force) return;
-    if (!CIDX) CIDX = { loading: true, notes: [], queue: [], cands: [] };
-    var get = function (u, k) { return api(u).then(function (j) { return j[k] || []; }); };
-    Promise.all([get('/api/council', 'notes'), get('/api/council?queue=1', 'queue'), get('/api/council?candidates=1', 'candidates')])
-      .then(function (r) { CIDX = { notes: r[0], queue: r[1], cands: r[2] }; },
-        function (e) { CIDX = { notes: [], queue: [], cands: [], err: errMsg(e) }; })
-      .then(function () { if (TAB === 'ask') renderTab('ask'); });
+    if (CIDX && !force && !CSTALE) return;
+    CSTALE = false;
+    if (!CIDX) CIDX = { loading: true, notes: [], queue: [], cands: [], keys: null };
+    var get = function (u, k) { return api(u).then(function (j) { return k ? (j[k] || []) : j; }); };
+    Promise.all([get('/api/council', 'notes'), get('/api/council?queue=1', 'queue'), get('/api/council?candidates=1', 'candidates'),
+      get('/api/routine-key').then(function (k) { return Array.isArray(k) ? k : null; }, function () { return null; })])
+      .then(function (r) { CIDX = { notes: r[0], queue: r[1], cands: r[2], keys: r[3] }; },
+        function (e) { CIDX = { notes: [], queue: [], cands: [], keys: null, err: errMsg(e) }; })
+      .then(function () {
+        var sig = JSON.stringify([CIDX.notes.map(function (n) { return n.id; }), CIDX.queue.map(function (x) { return x.id + x.status; }), CIDX.cands.length, !!CIDX.err]);
+        // redraw only when something changed, and never under the user's typing
+        var ta = $('askq'), typing = ta && document.activeElement === ta && ta.value;
+        if (TAB === 'ask' && sig !== CSIG && !typing) {
+          var had = ta && document.activeElement === ta;
+          CSIG = sig; renderTab('ask');
+          if (had && $('askq')) $('askq').focus();
+        }
+        // while a request runs in the background, look again every minute
+        clearTimeout(CPOLL);
+        if (busy(CIDX.queue)) CPOLL = setTimeout(function () {
+          if (TAB === 'ask' && !document.hidden) loadCouncil(true); else CSTALE = true;
+        }, 60000);
+      });
+  }
+  // The result of the last Run in background, shown under the button until the
+  // next press: a toast alone can hide behind the phone's keyboard.
+  var BGSTAT = null;             // {kind: 'busy'|'ok'|'warn'|'err', text}
+  function bgStatHtml() {
+    return '<div id="bgstat" class="bgstat' + (BGSTAT ? ' ' + BGSTAT.kind : '') + '" role="status" aria-live="polite"' +
+      (BGSTAT ? '' : ' hidden') + '>' + (BGSTAT ? (BGSTAT.kind === 'busy' ? '<span class="spin"></span>' : '') + esc(BGSTAT.text) : '') + '</div>';
+  }
+  function setBgStat(kind, text) {
+    BGSTAT = kind ? { kind: kind, text: text } : null;
+    var n = $('bgstat');
+    if (n) { n.outerHTML = bgStatHtml(); n = $('bgstat'); if (n && !n.hidden && n.scrollIntoView) n.scrollIntoView({ block: 'nearest' }); }
+    if (kind === 'err' || kind === 'warn' || (kind === 'ok' && !n)) toast(text, 8000);   // the paper view has no status line
+  }
+  function runInBackground(q, mode, el) {
+    q = String(q || '').trim();
+    if (!q) { setBgStat('err', 'Type a question first.'); return Promise.resolve(false); }
+    var ta = $('askq'); if (ta && ta.blur) ta.blur();          // close the keyboard so the status shows
+    var label = el ? el.textContent : '';
+    if (el) { el.disabled = true; el.textContent = 'Sending…'; }
+    setBgStat('busy', 'Sending it to the queue…');
+    var done = function () { if (el) { el.disabled = false; el.textContent = label; } };
+    return api('/api/council', { json: { question: q, thread_id: THREAD, mode: mode }, timeout: 20000 }).then(function (j) {
+      done();
+      if (!j || !j.id) throw new Error('the server did not confirm it (' + String((j && (j.error || j.text)) || 'empty reply').slice(0, 80) + ')');
+      if (j.started) setBgStat('ok', 'Started: Claude is working on it now. The answer appears below in a few minutes; you can close the app.');
+      else setBgStat('warn', 'Queued, but Claude was not started (' + (j.start_note || 'unknown reason') + '). The hourly run will pick it up.');
+      loadCouncil(true); return true;
+    }).catch(function (e) {
+      done();
+      setBgStat('err', 'Not sent: ' + errMsg(e) + (e.status ? ' (HTTP ' + e.status + ')' : ''));
+      return false;
+    });
   }
   function promptFor(q, mode) {
     return CLAUDE_COMMON.join(' ') + '\n\n' + (CLAUDE_TASK[mode] || CLAUDE_TASK.analyse) + '\n\n' + q;
@@ -463,16 +590,21 @@
       '<label class="field"><textarea id="askq" rows="4" placeholder="' +
       (ASK_MODE === 'litreview' ? 'A topic, e.g. time-series momentum in commodities' : 'A question, e.g. does carry survive transaction costs in EM FX?') +
       '" aria-label="Question">' + esc(DRAFT) + '</textarea></label>' +
-      '<div class="btns"><button class="btn primary" data-act="claude">Open in Claude</button>' +
-      (ASK_MODE === 'council' ? '<button class="btn" data-act="council">Run /council</button><button class="btn" data-act="queue">Queue it</button>' : '') +
-      '</div><div class="hint">' + esc(MODE_HINT[ASK_MODE]) + '</div>';
+      '<div class="btns"><button class="btn primary" data-act="bg">Run in background</button></div>' +
+      '<div class="hint">' + esc(MODE_HINT[ASK_MODE]) + ' Claude starts within about a minute, on your plan, and the answer appears below; you can close the app. ' +
+      'To watch it live instead: <a href="#" data-act="claude">open in Claude</a>' +
+      (ASK_MODE === 'council' ? ' · <a href="#" data-act="council">copy /council</a>' : '') + '.</div>' + bgStatHtml() +
+      (ON_PREVIEW ? '<div class="note bad">You are on a preview link (' + esc(location.hostname) + '). The server refuses requests here on purpose, so Run in background and the answers list cannot work on this link. They work on ' + MAIN_HOST + '.</div>' : '');
     loadCouncil();
     var C = CIDX || { loading: true, notes: [], queue: [], cands: [] };
-    if (C.err) html += '<div class="note">Could not load councils (' + esc(C.err) + ').</div>';
+    if (C.err) html += '<div class="note">Could not load answers (' + esc(C.err) + ').</div>';
     var waiting = C.queue.filter(function (r) { return r.status === 'queued' || r.status === 'running'; });
     if (waiting.length) {
-      html += '<div class="sec">Waiting for the routine</div>' + waiting.map(function (r) {
-        return '<div class="card"><div class="q"><span class="tag">' + esc(r.status) + '</span>' + esc(r.question) + '</div>' +
+      html += '<div class="sec">Running in the background</div>' +
+        (C.keys && !C.keys.length ? '<div class="note">No background routine is set up yet, so these wait until one is (More › Background routine key).</div>' : '') +
+        waiting.map(function (r) {
+        return '<div class="card"><div class="q"><span class="tag">' + (r.status === 'running' ? 'running now' : 'queued') + '</span>' +
+          '<span class="tag">' + esc(BG_LABEL[r.mode] || 'Council') + '</span>' + esc(r.question) + '</div>' +
           '<div class="m">' + esc(String(r.at || '').slice(0, 16).replace('T', ' ')) + '</div>' +
           '<div class="acts2"><button class="btn small danger" data-cdrop="' + esc(r.id) + '">Remove</button></div></div>';
       }).join('');
@@ -487,23 +619,36 @@
           '<button class="btn small" data-cdismiss="' + esc(x.id) + '">Dismiss</button></div></div>';
       }).join('');
     }
-    html += '<div class="sec">Saved councils' + (C.notes.length ? ' (' + C.notes.length + ')' : '') + '</div>';
+    html += '<div class="sec">Answers' + (C.notes.length ? ' (' + C.notes.length + ')' : '') + '</div>';
     if (C.loading) html += '<div class="note"><span class="spin"></span>Loading…</div>';
-    else if (!C.notes.length) html += '<div class="note">None yet. Councils run with /council or by the routine are saved here.</div>';
+    else if (!C.notes.length) html += '<div class="note">None yet. Background answers and councils are saved here.</div>';
     else html += C.notes.map(function (n) {
-      return '<details class="card" data-cid="' + esc(n.id) + '"><summary><div class="q">' + esc(n.question) + '</div>' +
+      return '<details class="card" data-cid="' + esc(n.id) + '"><summary><div class="q"><span class="tag">' + esc(BG_LABEL[n.mode] || 'Council') + '</span>' + esc(n.question) + '</div>' +
         '<div class="m">' + esc(String(n.at || '').slice(0, 16).replace('T', ' ')) + (n.thread_id === THREAD ? ' · asked on the phone' : '') + '</div></summary>' +
         '<div class="cbody">' + (CFULL[n.id] ? noteBody(CFULL[n.id]) : '<div class="note"><span class="spin"></span>Loading…</div>') + '</div></details>';
     }).join('');
     return html + '<div class="foot">Nothing on this tab calls an AI model from the site. Answers come from your Claude plan.</div>';
   }
+  // Answers are Markdown from the routine: shown formatted, with links, by
+  // /m/answer.js (escapes first, keeps only http(s) links). Plain text if that
+  // file failed to load.
+  function fmt(t) {
+    return window.QDAnswer ? '<div class="qdans">' + window.QDAnswer.html(t) + '</div>' : '<div class="ctext">' + esc(t) + '</div>';
+  }
   function noteBody(n) {
     var sp = (n.specialists || []).map(function (x) {
-      return '<details class="crole"><summary>' + esc(x.role) + '</summary><div class="ctext">' + esc(x.answer) + '</div>' +
-        (x.rebuttal ? '<div class="ctext"><b>Rebuttal.</b> ' + esc(x.rebuttal) + '</div>' : '') + '</details>';
+      return '<details class="crole"><summary>' + esc(x.role) + '</summary>' + fmt(x.answer) +
+        (x.rebuttal ? '<div class="sec">Rebuttal</div>' + fmt(x.rebuttal) : '') + '</details>';
     }).join('');
-    return '<div class="ctext">' + esc(n.verdict) + '</div>' + sp +
-      '<div class="acts2"><span class="m" style="flex:1">' + (n.cited_uids || []).length + ' papers cited</span>' +
+    var dl = function (f, t) { return '<button class="btn small" data-cdl="' + esc(n.id) + '" data-fmt="' + f + '" aria-label="Download as ' + t + '">' + t + '</button>'; };
+    var nw = window.QDAnswer && window.QDAnswer.newPapers ? window.QDAnswer.newPapers(n) : [];
+    var news = nw.length ? '<div class="sec">New papers in this answer (' + nw.length + ') · not in your archive</div>' + nw.map(function (x) {
+      return '<div class="card"><div class="q">' + (/^https?:/i.test(x.url) ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.title) + '</a>' : esc(x.title)) + '</div>' +
+        (x.year ? '<div class="m">' + esc(x.year) + '</div>' : '') + '<div class="acts2">' + addBtn(x.uid) + '</div></div>';
+    }).join('') : '';
+    return fmt(n.verdict) + sp + news +
+      '<div class="acts2 dls"><span class="m" style="flex:1 0 100%">' + (n.cited_uids || []).length + ' papers cited' + (window.QDAnswer ? ' · save a copy:' : '') + '</span>' +
+      (window.QDAnswer ? dl('pdf', 'PDF') + dl('md', '.md') + dl('html', 'HTML') : '') + '<span style="flex:1"></span>' +
       '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
   }
 
@@ -538,7 +683,7 @@
     return install +
       '<a class="mrow" href="#/more/classics"><span>Classics</span><em>most-cited finance papers ›</em></a>' +
       '<a class="mrow" href="#/more/add"><span>Add a paper</span><em>DOI or arXiv ›</em></a>' +
-      '<a class="mrow" href="#/more/routine"><span>Offline council key</span><em>for the routine ›</em></a>' +
+      '<a class="mrow" href="#/more/routine"><span>Background routine key</span><em>for the routine ›</em></a>' +
       '<a class="mrow" href="/?desktop=1" data-desktop="1"><span>Archive, map and the rest</span><em>full site ↗</em></a>' +
       '<div class="sec">Theme</div>' + segBar([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], themeNow(), 'th') +
       '<div class="sec">Account</div>' +
@@ -581,7 +726,7 @@
       api('/api/routine-key').then(function (j) { KEYS = { list: Array.isArray(j) ? j : [] }; },
         function (e) { KEYS = { list: [], err: errMsg(e) }; }).then(function () { if (TAB === 'more') renderTab('more'); });
     }
-    return backRow() + '<div class="note">A scheduled Claude Code routine answers queued council questions while you are offline. ' +
+    return backRow() + '<div class="note">A scheduled Claude Code routine answers what you run in the background, on your Claude plan, while you are offline. ' +
       'It needs a key to reach the archive: create one and paste it into the routine’s environment as <b>QD_ROUTINE_KEY</b>. ' +
       'The key is shown once and lasts 90 days.</div>' +
       (KEY_NEW ? '<div class="card"><b>New key (copied):</b><div class="key">' + esc(KEY_NEW) + '</div></div>' : '') +
@@ -631,7 +776,7 @@
     var sl = (x.sleeves || []).filter(function (k) { return k !== 'other'; })
       .map(function (k) { return '<span class="chip">' + esc(sleeveLabel(k)) + '</span>'; }).join('');
     var kick = [src(x), String(x.date || x.seen || '').slice(0, 10), x.topic].filter(Boolean).join(' · ');
-    var canAdd = x._outside && x.uid && !QUEUED[x.uid];
+    var canAdd = x._outside && !QUEUED[x.uid] && window.QDOutside && window.QDOutside.addable(x.uid);
     return '<div class="pbar"><button data-act="back" aria-label="Back">‹ Back</button>' +
       (x.url ? '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' + (isSaved(x) ? '★' : '☆') + '</button>' : '') + '</div>' +
       '<div class="pbody"><div class="kick">' + esc(kick) + '</div>' +
@@ -640,7 +785,8 @@
       (x.url ? '<a class="btn primary" href="' + esc(x.url) + '" target="_blank" rel="noopener">Open paper</a>' : '') +
       (pdf ? '<a class="btn" href="' + esc(pdf) + '" target="_blank" rel="noopener">PDF</a>' : '') +
       (navigator.share && x.url ? '<button class="btn" data-act="share">Share</button>' : '') +
-      '<button class="btn" data-act="askabout">Ask Claude</button>' +
+      '<button class="btn" data-act="askabout">Explain (background)</button>' +
+      '<button class="btn" data-act="implbg">Implement (background)</button>' +
       (canAdd ? '<button class="btn" data-add="' + esc(x.uid) + '">+ Add to archive</button>' : '') +
       '</div>' +
       (x.summary ? '<p class="lede">' + esc(x.summary) + '</p>' : '') +
@@ -816,6 +962,11 @@
       });
       return;
     }
+    if ((el = t.closest('[data-cdl]'))) {
+      var dn = CFULL[el.getAttribute('data-cdl')];
+      if (dn && window.QDAnswer) window.QDAnswer.press(el, dn, el.getAttribute('data-fmt') || 'html', function (m) { toast(m, 8000); });
+      return;
+    }
     if ((el = t.closest('[data-cdel]'))) {
       if (!confirm('Delete this saved council?')) return;
       api('/api/council?id=' + encodeURIComponent(el.getAttribute('data-cdel')), { method: 'DELETE' })
@@ -837,21 +988,17 @@
       else if (a === 'retry') { LAZY[el.getAttribute('data-lazy')] = null; renderTab(TAB); }
       else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; renderTab('today'); }
       else if (a === 'outside') runOutside();
-      else if (a === 'claude') openInClaude(q, ASK_MODE);
+      else if (a === 'claude') { ev.preventDefault(); openInClaude(q, ASK_MODE); }
       else if (a === 'council') {
+        ev.preventDefault();
         q = String(q || '').trim();
         if (!q) { toast('Type a question first.'); return; }
         copy('/council [thread:' + THREAD + '] ' + q);
         window.open('https://claude.ai/code', '_blank', 'noopener');
         toast('Copied /council. Paste it into a Claude Code session on the quant-digest repo; the verdict is saved here.', 7000);
       }
-      else if (a === 'queue') {
-        q = String(q || '').trim();
-        if (!q) { toast('Type a question first.'); return; }
-        el.disabled = true;
-        api('/api/council', { json: { question: q, thread_id: THREAD } }).then(function () {
-          DRAFT = ''; store.set('qd_m_draft', ''); toast('Queued. The routine answers it on its next run.'); loadCouncil(true);
-        }).catch(function (e) { el.disabled = false; toast('Could not queue: ' + errMsg(e), 6000); });
+      else if (a === 'bg') {
+        runInBackground(q, ASK_MODE, el).then(function (ok) { if (ok) { DRAFT = ''; store.set('qd_m_draft', ''); if ($('askq')) $('askq').value = ''; } });
       }
       else if (a === 'addid') {
         var raw = $('addid').value, id = normId(raw);
@@ -870,8 +1017,13 @@
       }
       else if (a === 'askabout') {
         var p = BYUID[PAPER_UID]; if (!p) return;
-        openInClaude('Explain the paper "' + p.title + '"' + (p.uid && !/^[ut]:/.test(p.uid) ? ' (uid ' + p.uid + ')' : '') +
-          (p.url ? ', ' + p.url : '') + ': the question, the method and data, the main result, how robust it looks, and how a systematic macro desk could use it.', 'analyse');
+        runInBackground('Explain the paper "' + p.title + '"' + (p.uid && !/^[ut]:/.test(p.uid) ? ' (uid ' + p.uid + ')' : '') +
+          (p.url ? ', ' + p.url : ''), 'explain', el);
+      }
+      else if (a === 'implbg') {
+        var pi = BYUID[PAPER_UID]; if (!pi) return;
+        runInBackground('Implement the paper "' + pi.title + '"' + (pi.uid && !/^[ut]:/.test(pi.uid) ? ' (uid ' + pi.uid + ')' : '') +
+          (pi.url ? ', ' + pi.url : ''), 'implement', el);
       }
       return;
     }
@@ -910,6 +1062,7 @@
   // Opening the app after a while away fetches a fresh feed.
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && Date.now() - FEED_AT > 30 * 60e3) loadFeed();
+    if (document.visibilityState === 'visible' && TAB === 'ask' && (CSTALE || busy(CIDX && CIDX.queue))) loadCouncil(true);
   });
 
   persistSaved();

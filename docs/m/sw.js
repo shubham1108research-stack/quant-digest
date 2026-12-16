@@ -3,9 +3,9 @@
 // (feed.json) and every /api/ response always go to the network: they sit
 // behind Cloudflare Access, and a cached copy would outlive a signed-out
 // session on a shared or lost phone.
-const SHELL = "qd-m-shell-v2";
+const SHELL = "qd-m-shell-v7";
 const FILES = [
-  "/m/", "/m/app.css", "/m/app.js", "/m/manifest.webmanifest",
+  "/m/", "/m/app.css", "/m/answer.js", "/m/outside.js", "/m/app.js", "/m/manifest.webmanifest",
   "/m/icon-180.png", "/m/icon-192.png", "/m/icon-512.png",
   "/fonts/newsreader-400.woff2", "/fonts/newsreader-600.woff2", "/fonts/newsreader-400-italic.woff2",
 ];

@@ -552,6 +552,9 @@ RANK_INTERESTS = (
 # be composite-eligible at all) -- it, topic, and the robustness flags are also
 # kept on the item for the email/Recent/Archive/seminal-promotion paths.
 MONTHLY_TOP_N = 50
+# From this month on, every digest rebuilds the Monthly lists from the archive
+# (free). Earlier months came from the paid backfill and are never recomputed.
+LISTS_FROM_ARCHIVE_SINCE = "2026-09"
 AXIS_WEIGHTS = {                     # LLM subjective axes -> base_quality
     "generality": 0.40,
     "contribution": 0.35,

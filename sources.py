@@ -973,12 +973,19 @@ def openalex_topics(log) -> list[dict]:
 # --------------------------------------- Semantic Scholar (preprints)
 def semantic_scholar(log) -> list[dict]:
     since = _cutoff().date().isoformat()
+    # Without the (free) key every query is refused from a GitHub runner, and
+    # this collector returned nothing for days on end.
+    key = (os.environ.get("S2_API_KEY") or "").strip()
+    headers = {**UA, "x-api-key": key} if key else UA
+    # With the key a refusal is momentary (one request a second, loosely
+    # enforced), so try more often and wait less.
+    tries, pause = (6, 4) if key else (config.S2_MAX_RETRIES, 30)
     out = []
     for q in config.SEMANTIC_SCHOLAR_QUERIES:
         # RUN-1 VERIFY: parameter name publicationDateOrYear and the open-ended
         # "date:" range syntax, per api.semanticscholar.org/api-docs
         r = None
-        for attempt in range(config.S2_MAX_RETRIES):
+        for attempt in range(tries):
             r = requests.get(
                 "https://api.semanticscholar.org/graph/v1/paper/search",
                 params={"query": q,
@@ -986,14 +993,14 @@ def semantic_scholar(log) -> list[dict]:
                         "fields": "title,authors,abstract,externalIds,url,"
                                   "publicationDate,venue",
                         "limit": 40},
-                headers=UA, timeout=60)
+                headers=headers, timeout=60)
             if r.status_code != 429:
                 break
             # best-effort: only wait if another attempt remains
-            if attempt + 1 < config.S2_MAX_RETRIES:
-                wait = 30 * (attempt + 1)
+            if attempt + 1 < tries:
+                wait = pause * (attempt + 1)
                 log(f"[s2] rate limited on '{q}'; retry {attempt + 1}/"
-                    f"{config.S2_MAX_RETRIES} after {wait}s")
+                    f"{tries} after {wait}s")
                 time.sleep(wait)
         if r is None or r.status_code == 429:
             log(f"[s2] '{q}' rate limited; skipped this week (best-effort)")
