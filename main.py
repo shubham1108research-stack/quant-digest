@@ -21,12 +21,19 @@ import store
 
 NOTES: list[str] = []
 
-# The digest runs every ~3 days (to stay well within free CI minutes). A CI run
-# that starts within this many hours of the last completed run is skipped in a
-# few seconds -- so it doesn't matter how often the cron(s) fire. A manual
-# force run (FORCE_RUN=true) or a local run always executes.
-DIGEST_MIN_INTERVAL_HOURS = 20        # daily -- a touch under 24 so cron jitter
-                                      # never pushes a run into the next day
+# The digest runs once per UTC day: the first scheduled run of a day does the
+# work and later ones that day exit in seconds. It used to require 20 hours since
+# the last run, but GitHub starts scheduled runs hours late, so a run late one
+# day made every run of the NEXT day "too soon" -- 2026-12-15 got no digest.
+
+
+def ran_today(last: str | None, now: dt.datetime) -> bool:
+    try:
+        t = dt.datetime.fromisoformat(last or "")
+    except ValueError:
+        return False
+    return t.astimezone(dt.timezone.utc).date() == now.date()
+
 
 # Strip credentials/PII that an exception message (e.g. a request URL) might
 # carry before it reaches the run notes -> the archived, possibly-shared report.
@@ -107,26 +114,15 @@ def collect(existing: set, con=None) -> list[dict]:
 def main() -> None:
     con = store.connect()
 
-    # Every-3-days cadence, enforced HERE (not by the cron) to stay within free
-    # CI minutes: skip if a run completed within DIGEST_MIN_INTERVAL_HOURS,
-    # however often the crons fire. FORCE_RUN=true (the workflow's `force`
-    # input) runs on demand; a local run (no GITHUB_ACTIONS) always runs, so
-    # testing/catch-up is never blocked.
+    # Once per UTC day, however often the crons fire. FORCE_RUN=true (the
+    # workflow's `force` input) runs on demand; a local run (no GITHUB_ACTIONS)
+    # always runs, so testing/catch-up is never blocked.
     now = dt.datetime.now(dt.timezone.utc)
     force = os.environ.get("FORCE_RUN") == "true"
     in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
-    if in_ci and not force:
-        last = store.kv_get(con, "last_run_ts")
-        if last:
-            try:
-                hrs = (now - dt.datetime.fromisoformat(last)).total_seconds() / 3600
-            except Exception:                          # noqa: BLE001
-                hrs = 1e9
-            if hrs < DIGEST_MIN_INTERVAL_HOURS:
-                print(f"[guard] last run {hrs:.1f}h ago (< "
-                      f"{DIGEST_MIN_INTERVAL_HOURS}h); skipping (force=true to "
-                      f"override)")
-                return
+    if in_ci and not force and ran_today(store.kv_get(con, "last_run_ts"), now):
+        print("[guard] today's digest has already run; skipping (force=true to override)")
+        return
 
     existing = {r[0] for r in con.execute("SELECT uid FROM items")}
     raw = collect(existing, con)
@@ -230,7 +226,7 @@ def main() -> None:
         log(f"[portal] build failed: {type(e).__name__}: {e}")
 
     # stamp completion (collection/scoring/backfill/portal all attempted) so a
-    # firing within DIGEST_MIN_INTERVAL_HOURS skips re-doing the LLM-costly
+    # later firing the same day skips re-doing the LLM-costly
     # work, even if the email send below fails
     store.kv_set(con, "last_run_ts", now.isoformat())
     store.kv_set(con, "last_run_date", dt.date.today().isoformat())  # display/back-compat
