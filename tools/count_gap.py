@@ -21,6 +21,7 @@ import pathlib
 import re
 import sys
 import time
+from email.utils import parsedate_to_datetime
 
 import feedparser
 import requests
@@ -109,25 +110,32 @@ def ssrn(lo, hi):
 
 def arxiv(lo, hi):
     """OAI-PMH, which arXiv provides for bulk listing and does not throttle the
-    way it does the search API. Window is on the CREATED date."""
+    way it does the search API.
+
+    arXivRaw, for its version history: the date that matters is v1's. The plain
+    "arXiv" format's <created> moves when a paper is revised, so a March paper
+    revised in November was counted, and would have been filed, as November's."""
     out, token, n = [], None, 0
     while True:
         p = ({"verb": "ListRecords", "resumptionToken": token} if token else
-             {"verb": "ListRecords", "metadataPrefix": "arXiv", "set": "q-fin",
+             {"verb": "ListRecords", "metadataPrefix": "arXivRaw", "set": "q-fin",
               "from": lo})
         x = get("https://oaipmh.arxiv.org/oai", p).text
         for rec in re.findall(r"<record>.*?</record>", x, re.S):
             f = lambda t: (re.search(rf"<{t}>(.*?)</{t}>", rec, re.S) or ["", ""])[1]
-            if not lo <= f("created") <= hi:
+            v1 = re.search(r'<version version="v1">\s*<date>(.*?)</date>', rec, re.S)
+            if not v1:
+                continue
+            day = parsedate_to_datetime(v1[1].strip()).date().isoformat()
+            if not lo <= day <= hi:
                 continue
             if not set(f("categories").split()) & set(config.ARXIV_CATS):
                 continue
             aid = f("id")
-            who = [" ".join(re.findall(r"<(?:forenames|keyname)>(.*?)</", a, re.S)[::-1])
-                   for a in re.findall(r"<author>(.*?)</author>", rec, re.S)[:4]]
+            who = re.split(r",\s*|\s+and\s+", re.sub(r"\([^()]*\)", "", f("authors")))
             out.append({"title": sources._clean(f("title")), "arxiv_id": aid,
-                        "authors": sources._clean(", ".join(who)),
-                        "url": f"http://arxiv.org/abs/{aid}", "date": f("created"),
+                        "authors": sources._clean(", ".join(w for w in who[:4] if w)),
+                        "url": f"http://arxiv.org/abs/{aid}", "date": day,
                         "source": "arxiv", "section": 2,
                         "abstract": sources._clean(f("abstract"))})
         n += 1
