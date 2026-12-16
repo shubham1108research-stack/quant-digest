@@ -284,7 +284,7 @@
     var L = LAZY['m/prac'];
     if (!L || L.state !== 'ok') { lazy('m/prac', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('m/prac'); }
     var n = {}, cur = PICK.prac || '';
-    L.data.forEach(function (x) { var s = src(x); n[s] = (n[s] || 0) + 1; });
+    L.data.forEach(function (x) { x.year = x.date; var s = src(x); n[s] = (n[s] || 0) + 1; });
     if (!n[cur]) cur = '';
     var rows = cur ? L.data.filter(function (x) { return src(x) === cur; }) : L.data;
     return '<label class="picker">Source<select data-pick="prac"><option value="">All sources (' + fmtN(L.data.length) + ')</option>' +
