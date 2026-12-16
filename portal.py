@@ -144,8 +144,14 @@ def build(con) -> int:
     cutoff = (dt.date.today()
               - dt.timedelta(days=config.PORTAL_RECENT_WINDOW_DAYS)).isoformat()
     recent = [x for x in data if (x["date"] or x["seen"] or "")[:10] >= cutoff]
-    (docs / "data.json").write_text(json.dumps(recent, default=str), encoding="utf-8")
-    (docs / "archive.json").write_text(json.dumps(data, default=str), encoding="utf-8")
+    # Cloudflare Pages refuses any file over 25 MB, and archive.json is the one
+    # that grows towards it. Null fields and padding were a sixth of it; the
+    # page reads a missing field and a null one the same way.
+    def dump(rows):
+        return json.dumps([{k: v for k, v in r.items() if v is not None} for r in rows],
+                          separators=(",", ":"), ensure_ascii=False, default=str)
+    (docs / "data.json").write_text(dump(recent), encoding="utf-8")
+    (docs / "archive.json").write_text(dump(data), encoding="utf-8")
     _write_mobile_feed(docs, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs

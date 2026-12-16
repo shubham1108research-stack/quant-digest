@@ -174,9 +174,13 @@ def refresh_present(con, fresh, monthly, log) -> None:
     """Recompute the CURRENT calendar month's top-20 from the archive's stored
     scores, and the month before it: papers are scored after the digest that
     collects them, so the last days of a month are only scored in the next.
-    Earlier months are filled by the backward backfill (Crossref)."""
-    m = _this_month()
-    rebuild(con, monthly, [_prev_month(m), m], log)
+    Every month since the 2026 collection gap is refreshed too, because those
+    papers were imported late and are scored a few hundred a day. Months before
+    that were filled by the backward backfill (Crossref) and are left alone."""
+    months = [_this_month()]
+    while months[0] > config.LISTS_FROM_ARCHIVE_SINCE:
+        months.insert(0, _prev_month(months[0]))
+    rebuild(con, monthly, months, log)
 
 
 def promote_seminal(fresh, log) -> None:
