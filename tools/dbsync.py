@@ -19,6 +19,7 @@ wrong, and always copies the current object aside first:
 
   python tools/dbsync.py pull          # fetch before a job reads it
   python tools/dbsync.py push          # store after a job writes it
+                                       # (both include the portal lists)
   python tools/dbsync.py status        # what is in the bucket
   python tools/dbsync.py rollback      # promote .prev back to live
 
@@ -30,6 +31,7 @@ exists.
 
 import argparse
 import hashlib
+import json
 import os
 import pathlib
 import sqlite3
@@ -38,6 +40,7 @@ import sys
 DB = pathlib.Path("state.db")
 KEY = "state.db"
 PREV = "state.db.prev"
+DB_BASE = pathlib.Path(".state.base")     # ETag of state.db as pulled
 # A healthy database is tens of MB. Anything far below that is a truncated
 # download, an empty file created by a crashed run, or a fresh schema with no
 # rows -- none of which should ever replace a good copy.
@@ -105,6 +108,7 @@ def pull(args):
     cli = _client(cfg)
     tmp = DB.with_suffix(".db.part")
     try:
+        DB_BASE.write_text(cli.head_object(Bucket=cfg["R2_BUCKET"], Key=KEY)["ETag"])
         cli.download_file(cfg["R2_BUCKET"], KEY, str(tmp))
     except Exception as e:                          # noqa: BLE001
         # Absent object on a first run is fine; anything else must be loud,
@@ -136,6 +140,11 @@ def push(args):
         log(f"[dbsync] REFUSING to push: {why}")
         return 1
     cli = _client(cfg)
+    if getattr(args, "if_unchanged", False):
+        live = cli.head_object(Bucket=cfg["R2_BUCKET"], Key=KEY)["ETag"]
+        if not DB_BASE.exists() or DB_BASE.read_text() != live:
+            log(f"[dbsync] REFUSING to push: {KEY} changed since this run pulled it")
+            return 1
     try:                                            # keep one version back
         cli.copy_object(Bucket=cfg["R2_BUCKET"], Key=PREV,
                         CopySource={"Bucket": cfg["R2_BUCKET"], "Key": KEY})
@@ -151,6 +160,138 @@ def push(args):
         return 1
     log(f"[dbsync] pushed {KEY} ({why}, sha {_sha(DB)[:12]})")
     return 0
+
+
+# ---------------------------------------------------------------- portal lists
+# docs/monthly.json, docs/nber.json and docs/classics.json are WRITTEN by runs
+# (the digest above all) and nothing derives them at deploy time. They reached
+# the site only because the digest committed docs/; when that commit step went,
+# every deploy republished the copies frozen in git on 2026-08-25, so the site's
+# newest month stayed August whatever the digest had just computed.
+#
+# So they live here beside state.db. `pull` brings them down and `push` sends
+# them back, which covers every workflow that deploys without each having to
+# remember. The copies in git are only a seed for an empty bucket.
+#
+# A run that did not change a list does not upload it. That is what makes a
+# plain deploy safe: deploy-portal is not in the state-db lock, so it could
+# otherwise put back the version it pulled over one a digest has just stored.
+LISTS = {"monthly.json": "lists/monthly.json",
+         "nber.json": "lists/nber.json",
+         "classics.json": "lists/classics.json"}
+LISTS_DIR = pathlib.Path("docs")
+LISTS_BASE = pathlib.Path(".lists.base.json")     # sha of each list as pulled
+
+
+def _missing(e) -> bool:
+    return "404" in str(e) or "NoSuchKey" in str(e)
+
+
+def _list_sizes(raw) -> dict:
+    """{month or section: how many entries}. Raises if it is not such a list."""
+    obj = json.loads(raw)
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError("not a non-empty JSON object")
+    return {k: len(v) for k, v in obj.items() if isinstance(v, (list, dict))}
+
+
+def _list_loss(old: dict, new: dict) -> str:
+    """What `new` would lose against `old`: a month gone or emptied."""
+    gone = sorted(k for k, n in old.items() if n and not new.get(k))
+    return f"would drop {', '.join(gone[:6])}" if gone else ""
+
+
+def listpull(args=None, cli=None, cfg=None):
+    cfg = cfg or _cfg()
+    if not cfg:
+        log("[dbsync] R2 not configured -- using the working-copy lists")
+        return 0
+    cli = cli or _client(cfg)
+    base = {}
+    for name, key in LISTS.items():
+        try:
+            raw = cli.get_object(Bucket=cfg["R2_BUCKET"], Key=key)["Body"].read()
+            sizes = _list_sizes(raw)
+        except Exception as e:                        # noqa: BLE001
+            if _missing(e):
+                log(f"[dbsync] no {key} in the bucket yet -- using the working copy")
+                base[name] = None
+                continue
+            # Loud: carrying on would publish the stale copy from git, which is
+            # the fault this exists to end.
+            log(f"[dbsync] {key} download FAILED: {type(e).__name__}: {str(e)[:200]}")
+            return 1
+        LISTS_DIR.mkdir(exist_ok=True)
+        (LISTS_DIR / name).write_bytes(raw)
+        base[name] = hashlib.sha256(raw).hexdigest()
+        log(f"[dbsync] pulled {key} ({len(sizes)} sections, newest {max(sizes)})")
+    LISTS_BASE.write_text(json.dumps(base), encoding="utf-8")
+    return 0
+
+
+def listpush(args=None, cli=None, cfg=None):
+    cfg = cfg or _cfg()
+    if not cfg:
+        log("[dbsync] R2 not configured -- lists not pushed")
+        return 0
+    if not LISTS_BASE.exists():
+        log("[dbsync] lists were not pulled in this run -- not pushing them")
+        return 0
+    base = json.loads(LISTS_BASE.read_text(encoding="utf-8"))
+    cli = cli or _client(cfg)
+    bucket, rc = cfg["R2_BUCKET"], 0
+    for name, key in LISTS.items():
+        p = LISTS_DIR / name
+        if not p.exists():
+            continue
+        raw = p.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        if sha == base.get(name):
+            continue                                  # this run did not touch it
+        try:
+            new = _list_sizes(raw)
+        except Exception as e:                        # noqa: BLE001
+            log(f"[dbsync] REFUSING to push {name}: {type(e).__name__}: {e}")
+            rc = 1
+            continue
+        try:
+            live = cli.get_object(Bucket=bucket, Key=key)["Body"].read()
+        except Exception as e:                        # noqa: BLE001
+            if not _missing(e):
+                log(f"[dbsync] could not read the live {key}: {type(e).__name__}")
+                rc = 1
+                continue
+            live = None
+        if live is not None:
+            if hashlib.sha256(live).hexdigest() != base.get(name):
+                log(f"[dbsync] REFUSING to push {name}: another run stored a "
+                    f"newer one since this run pulled")
+                rc = 1
+                continue
+            loss = _list_loss(_list_sizes(live), new)
+            if loss:
+                log(f"[dbsync] REFUSING to push {name}: {loss}")
+                rc = 1
+                continue
+            cli.copy_object(Bucket=bucket, Key=key + ".prev",
+                            CopySource={"Bucket": bucket, "Key": key})
+        cli.put_object(Bucket=bucket, Key=key, Body=raw,
+                       ContentType="application/json")
+        base[name] = sha
+        LISTS_BASE.write_text(json.dumps(base), encoding="utf-8")
+        log(f"[dbsync] pushed {key} ({len(new)} sections, newest {max(new)})")
+    return rc
+
+
+def pull_all(args):
+    """state.db and the lists. One command, so no workflow can fetch half."""
+    return pull(args) or listpull(args)
+
+
+def push_all(args):
+    # both, even if the first is refused: they fail independently
+    a, b = push(args), listpush(args)
+    return a or b
 
 
 # ---------------------------------------------------------------- full text
@@ -497,12 +638,16 @@ def ftrollback(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("action", choices=("pull", "push", "status", "rollback",
+                                       "listpull", "listpush",
                                        "ftpull", "ftpush", "ftrollback",
                                        "pdfpull", "pdfpush"))
     ap.add_argument("--allow-shrink", action="store_true",
                     help="ftpush: permit an archive smaller than the live one")
+    ap.add_argument("--if-unchanged", action="store_true",
+                    help="push: refuse if state.db was replaced since the pull")
     args = ap.parse_args()
-    return {"pull": pull, "push": push, "status": status, "rollback": rollback,
+    return {"pull": pull_all, "push": push_all,
+            "listpull": listpull, "listpush": listpush, "status": status, "rollback": rollback,
             "ftpull": ftpull, "ftpush": ftpush,
             "ftrollback": ftrollback,
             "pdfpull": pdfpull, "pdfpush": pdfpush}[args.action](args)

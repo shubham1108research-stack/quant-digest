@@ -101,19 +101,21 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {
       question: { type: "string", description: "The question the council answered." },
       thread_id: { type: "string", description: "The site tab id, if /council was given [thread:ID]." },
-      specialists: { type: "array", minItems: 1, maxItems: 6, items: { type: "object", properties: {
+      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain", "implement"],
+        description: "From next_council_request; council when omitted. Only council needs specialists." },
+      specialists: { type: "array", minItems: 0, maxItems: 6, items: { type: "object", properties: {
         role: { type: "string" }, answer: { type: "string" }, rebuttal: { type: "string" },
       }, required: ["role", "answer"], additionalProperties: false } },
       verdict: { type: "string", description: "The moderator's verdict, open questions and next steps." },
       cited_uids: { type: "array", maxItems: 150, items: { type: "string" } },
       request_id: { type: "string", description: "From next_council_request, when answering a queued question." },
-    }, required: ["question", "specialists", "verdict"], additionalProperties: false },
+    }, required: ["question", "verdict"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
     name: "suggest_papers",
     title: "Suggest papers to add",
-    description: "Propose papers found OUTSIDE the archive (alphaXiv, Scite, OpenAlex) for the owner "
+    description: "Propose papers found OUTSIDE the archive (OpenAlex, arXiv, Crossref, Semantic Scholar, the web) for the owner "
       + "to review on the site, where an Add button ingests them. Does not add anything. Check each "
       + "with get_paper first; only propose papers the archive does not have. id must be "
       + "doi:<doi> (lower case) or arxiv:<id>.",
@@ -123,7 +125,7 @@ const TOOLS = [
         id: { type: "string" }, title: { type: "string" }, year: { type: "string" },
         venue: { type: "string" }, url: { type: "string" },
         why: { type: "string", description: "One line: why it is worth adding." },
-        source: { type: "string", description: "Where it was found: alphaxiv, scite, openalex." },
+        source: { type: "string", description: "Where it was found: openalex, arxiv, crossref, semanticscholar, alphaxiv, scite, web." },
       }, required: ["id", "title"], additionalProperties: false } },
     }, required: ["papers"], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -132,8 +134,8 @@ const TOOLS = [
     name: "next_council_request",
     title: "Next queued council question",
     description: "For an unattended routine: claims the oldest question queued on the site's Council "
-      + "tab and returns {request_id, question, thread_id}, or {request: null} when the queue is "
-      + "empty. Run the council on it, then pass request_id to save_council.",
+      + "tab and returns {request_id, question, thread_id, mode}, or {request: null} when the queue is "
+      + "empty. Answer it as its mode says (see /council-queue), then pass request_id and mode to save_council.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },

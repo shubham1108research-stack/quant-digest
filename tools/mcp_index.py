@@ -41,6 +41,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
+
+import archive_files   # noqa: E402
 DOCS = ROOT / "docs"
 OUT = DOCS / "connector"
 SUM_SHARD = 512
@@ -109,7 +111,7 @@ def main():
     vec = json.loads(vec_path.read_text(encoding="utf-8"))
     uids = vec.get("uids") or []
     build = vec.get("build") or ""
-    by_uid = {x.get("uid"): x for x in json.loads(arch_path.read_text(encoding="utf-8"))
+    by_uid = {x.get("uid"): x for x in archive_files.read(DOCS)
               if x.get("uid")}
 
     out = OUT

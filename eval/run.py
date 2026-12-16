@@ -288,10 +288,9 @@ class Index:
         # archive.json is the PAPERS, not the vectors, and is identical for any
         # embedder -- so a bake-off directory holding only vec.bin/vec.json
         # falls back to the real one rather than needing a copy.
-        arch_p = DOCS / "archive.json"
-        if not arch_p.exists():
-            arch_p = ROOT / "docs" / "archive.json"
-        arch = json.loads(arch_p.read_text(encoding="utf-8"))
+        sys.path.insert(0, str(ROOT))
+        import archive_files                              # noqa: PLC0415
+        arch = archive_files.read(DOCS if (DOCS / "archive.json").exists() else ROOT / "docs")
         self.by_uid = {x["uid"]: x for x in arch}
         # docs/edges.bin is derived FROM the OpenAI vectors. Loading it for a
         # different embedder would let one model's neighbours rescue another

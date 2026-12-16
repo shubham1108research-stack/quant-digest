@@ -2,20 +2,15 @@ name: Research Digest
 
 on:
   schedule:
-    # Runs DAILY. Cadence is enforced in code, not by the cron: main.py skips
-    # any run starting within DIGEST_MIN_INTERVAL_HOURS (20h) of the last one,
-    # so it does not matter that the external cron (cron-job.org) or these two
-    # backups fire more often -- only the first firing past the window does
-    # real work and the rest exit in seconds. Two firings a day because a
-    # scheduled run GitHub drops (they are best-effort under load) would
-    # otherwise skip that day entirely. Trigger a run NOW anytime via
-    # workflow_dispatch with force=true.
+    # Runs DAILY: main.py does the work on the first firing of each UTC day and
+    # later ones exit in seconds. Two firings, because GitHub's schedule is
+    # best-effort: it starts runs hours late and drops some under load.
     - cron: "30 4 * * *"     # 04:30 UTC daily -- primary
     - cron: "30 9 * * *"     # 09:30 UTC daily -- backup if the first is dropped
   workflow_dispatch:
     inputs:
       force:
-        description: "Run now, ignoring the 3-day interval guard"
+        description: "Run now, even if today's digest has already run"
         type: boolean
         default: false
 
@@ -135,10 +130,11 @@ jobs:
         id: digest
         continue-on-error: true
         env:
-          # main.py enforces the ~3-day cadence: it skips unless >=
-          # DIGEST_MIN_INTERVAL_HOURS since the last run, OR FORCE_RUN=true
-          # (set from the workflow's `force` input for an on-demand run).
+          # main.py runs once per UTC day; FORCE_RUN=true (the workflow's
+          # `force` input) runs it again on demand.
           FORCE_RUN: ${{ github.event.inputs.force }}
+          # free key: Semantic Scholar refuses keyless calls from GitHub
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
@@ -230,6 +226,31 @@ jobs:
           git add queue/pending.json
           git commit -q -m "Claude scoring queue $(date -u +%F)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" claude-queue
+
+      # One line per digest in DAILY.md, so the repository shows that it ran:
+      # everything else it produces lives in R2. Counts only -- this repo is
+      # public. It also keeps the crons alive: GitHub switches them off in a
+      # public repo after 60 days without activity.
+      # A separate worktree, because this job has modified tracked files.
+      - name: Record today's digest in the repo
+        if: always()
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for try in 1 2 3; do
+            git fetch -q --depth=1 origin master
+            git worktree remove --force "$RUNNER_TEMP/day" 2>/dev/null || true
+            git worktree add -q --detach "$RUNNER_TEMP/day" FETCH_HEAD
+            python tools/daily_status.py "$RUNNER_TEMP/day/DAILY.md"
+            cd "$RUNNER_TEMP/day"
+            git add DAILY.md
+            if git diff --cached --quiet; then echo "nothing new to record"; exit 0; fi
+            git commit -q -m "Daily digest $(date -u +%F)"
+            git push -q origin HEAD:master && exit 0
+            cd "$GITHUB_WORKSPACE"; sleep 5
+          done
+          exit 1
 
       # Keep a failed digest visible after letting the deploy happen.
       - name: Fail if the digest step failed

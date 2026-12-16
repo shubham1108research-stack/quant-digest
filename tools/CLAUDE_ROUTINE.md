@@ -45,7 +45,8 @@ You are scoring new papers for the Quant Digest archive in this repository.
    it from origin/master.
 
 2. Drop every queue item whose uid already appears in any claude_scores/*.json on this branch
-   (grep the uids). Take at most 200 of the rest, in queue order (newest first).
+   (grep the uids). Take at most 400 of the rest, in queue order (newest first).
+   If you cannot finish them all, still do steps 6 and 7 for the batches you did finish.
    If none are left, stop and report "nothing to score".
 
 3. Print the rubric with `python tools/claude_queue.py rubric` and follow it exactly. It is the

@@ -1,0 +1,59 @@
+name: Import Missing Papers
+
+# Fills a stretch when the digest did not run, from its main sources (NBER,
+# arXiv, journals, SSRN, watched authors). Free: no LLM or embedding key in this
+# job. Papers land unscored and join the Claude queue. Preview it first with
+# Data Coverage Audit > import-preview.
+#
+# Afterwards run Semantic Index, which embeds the new papers (OpenAI, cents) and
+# deploys.
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "First date, YYYY-MM-DD"
+        required: true
+      end:
+        description: "Last date, YYYY-MM-DD"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: state-db
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Fetch state.db and the lists
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+      - name: Import
+        env:
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: python tools/import_gap.py "$START" "$END"
+      # not always(): the import saves once, at the end, or not at all
+      - name: Store state.db and the lists
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py push --if-unchanged

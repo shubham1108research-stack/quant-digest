@@ -107,6 +107,13 @@ def main():
               "bucket.", flush=True)
         sys.exit(1)
 
+    # The monthly, NBER and Classics lists live in R2 and come down with
+    # `dbsync.py pull`. If this job skipped that, fetch them now rather than
+    # publish the old copies in git.
+    if not (ROOT / ".lists.base.json").exists():
+        run(["tools/dbsync.py", "listpull"], required=True)
+    run(["tools/monthly_lists.py", "show"], required=False)
+
     sys.path.insert(0, str(ROOT))
     import portal, store                                  # noqa: E402
     con = store.connect()
@@ -161,11 +168,19 @@ def main():
 
     docs = ROOT / "docs"
     print("\n[prepare] docs/ artefacts:", flush=True)
-    for name in ("vec.bin", "vec.json", "edges.bin", "bm25.bin", "bm25.json",
+    for name in ("archive.json", "data.json", "vec.bin", "vec.json", "edges.bin", "bm25.bin", "bm25.json",
                  "map.json", "artifacts.json", "connector/meta.json", "connector/queue.json", "bm25m.bin"):
         f = docs / name
         print(f"    {name:<12} {'%.1f MB' % (f.stat().st_size/1e6) if f.exists() else 'MISSING'}",
               flush=True)
+    # Pages refuses a file over 25 MiB and the deploy dies with it. Say so while
+    # there is still room to act.
+    for f in sorted(docs.rglob("*")):
+        if f.is_file() and f.stat().st_size > 18e6:
+            print(f"::warning::{f.relative_to(docs)} is {f.stat().st_size/1e6:.1f} MB; "
+                  f"Cloudflare Pages refuses files over 26.2 MB", flush=True)
+    for f in sorted(docs.glob("archive-*-*.json")):
+        print(f"    {f.name} {f.stat().st_size/1e6:.1f} MB", flush=True)
     shards = len(list((docs / "abs").glob("*.json"))) if (docs / "abs").exists() else 0
     print(f"    abs/         {shards} shards", flush=True)
 

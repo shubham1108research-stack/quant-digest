@@ -20,7 +20,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read            # nothing is committed: lists and state.db live in R2
 
 concurrency:
   # state.db is binary: concurrent writers rebase into an
@@ -56,18 +56,8 @@ jobs:
           CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}   # OpenAlex polite pool
         run: python tools/backfill_nber.py ${{ github.event.inputs.start }}
 
-      - name: Commit nber.json
-        # always: this job runs 30-90 min against a 90-min ceiling, and a
-        # success-gated commit throws the whole run away on a timeout. Every
-        # other long job here learned that already.
-        if: always()
-        run: |
-          git config user.name "digest-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add docs/nber.json || true
-          git commit -m "NBER Asset Pricing backfill $(date -u +%F)" || echo "no changes"
-          git pull --rebase --autostash origin master || true
-          git push || (git pull --rebase --autostash origin master && git push)
+      # nber.json is stored in R2 by the last step ("Store state.db"), which
+      # runs even if this job is killed at its ceiling. It is not committed.
 
       # A9: vec.bin and docs/abs/ are gitignored, so a checkout does not have
       # them. A Pages deploy is a full snapshot -- deploying docs/ without
