@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import pathlib
 
+import archive_files
 import config
 import scoring
 
@@ -144,14 +145,10 @@ def build(con) -> int:
     cutoff = (dt.date.today()
               - dt.timedelta(days=config.PORTAL_RECENT_WINDOW_DAYS)).isoformat()
     recent = [x for x in data if (x["date"] or x["seen"] or "")[:10] >= cutoff]
-    # Cloudflare Pages refuses any file over 25 MB, and archive.json is the one
-    # that grows towards it. Null fields and padding were a sixth of it; the
-    # page reads a missing field and a null one the same way.
-    def dump(rows):
-        return json.dumps([{k: v for k, v in r.items() if v is not None} for r in rows],
-                          separators=(",", ":"), ensure_ascii=False, default=str)
-    (docs / "data.json").write_text(dump(recent), encoding="utf-8")
-    (docs / "archive.json").write_text(dump(data), encoding="utf-8")
+    (docs / "data.json").write_text(json.dumps(
+        [{k: v for k, v in r.items() if v is not None} for r in recent],
+        separators=(",", ":"), ensure_ascii=False, default=str), encoding="utf-8")
+    archive_files.write(docs, data)      # split: see that module for why
     _write_mobile_feed(docs, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
@@ -942,6 +939,17 @@ let SEL=null, ROWMAP={};
 // fields -- so the detail pane reads the row's own object instead.
 const _rk=x=>{if(x&&x.url)ROWMAP[x.url]=x;return (x&&x.url)?' data-key="'+esc(x.url)+'"':'';};
 let ARCHIVE_DATA=null, archiveLoading=false;
+// archive.json is an index of parts (archive_files.py): one file would pass the
+// host's 25 MB limit. Short of papers is an error, never a smaller archive.
+function fetchArchive(){
+  const get=u=>fetch(u).then(r=>{if(!r.ok)throw new Error(u+' '+r.status);return r.json();});
+  return get('archive.json').then(m=>Array.isArray(m)?m:
+    Promise.all(m.parts.map(get)).then(ps=>{
+      const all=[].concat(...ps);
+      if(all.length!==m.n)throw new Error('archive incomplete');
+      return all;
+    }));
+}
 const TOPICS=__TOPICS_JSON__;
 const SLEEVES=__SLEEVES_JSON__;
 const SLEEVE_LABEL=Object.fromEntries(SLEEVES);
@@ -2251,7 +2259,7 @@ function loadIndex(cb){
   Promise.all([
     fetch('vec.json').then(r=>r.json()),
     fetch('vec.bin').then(r=>r.arrayBuffer()),
-    ARCHIVE_DATA?Promise.resolve(ARCHIVE_DATA):fetch('archive.json').then(r=>r.json()),
+    ARCHIVE_DATA?Promise.resolve(ARCHIVE_DATA):fetchArchive(),
   ]).then(([meta,buf,arch])=>{
     VEC_UIDS=meta.uids;VEC=new Int8Array(buf);VEC_DIM=meta.dim||0;VEC_SHARD=meta.shard||64;
     VEC_MODEL=meta.model||'';VEC_BUILD=meta.build||'';
@@ -3932,7 +3940,7 @@ function loadArchive(cb){
   if(archiveLoading)return;
   archiveLoading=true;
   $('view').innerHTML='<div class="empty">Loading the full archive…</div>';
-  fetch('archive.json').then(r=>r.json()).then(d=>{
+  fetchArchive().then(d=>{
     ARCHIVE_DATA=d;
     d.forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
     archiveLoading=false;

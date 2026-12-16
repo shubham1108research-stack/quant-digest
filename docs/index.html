@@ -734,6 +734,17 @@ let SEL=null, ROWMAP={};
 // fields -- so the detail pane reads the row's own object instead.
 const _rk=x=>{if(x&&x.url)ROWMAP[x.url]=x;return (x&&x.url)?' data-key="'+esc(x.url)+'"':'';};
 let ARCHIVE_DATA=null, archiveLoading=false;
+// archive.json is an index of parts (archive_files.py): one file would pass the
+// host's 25 MB limit. Short of papers is an error, never a smaller archive.
+function fetchArchive(){
+  const get=u=>fetch(u).then(r=>{if(!r.ok)throw new Error(u+' '+r.status);return r.json();});
+  return get('archive.json').then(m=>Array.isArray(m)?m:
+    Promise.all(m.parts.map(get)).then(ps=>{
+      const all=[].concat(...ps);
+      if(all.length!==m.n)throw new Error('archive incomplete');
+      return all;
+    }));
+}
 const TOPICS=["Asset Pricing & Factor Models", "Portfolio Construction & Optimization", "Market Efficiency & Behavioral", "Derivatives & Option Pricing", "Volatility Modeling", "Fixed Income & Credit", "Market Microstructure & Liquidity", "Fund Performance & Institutional", "Machine Learning in Finance", "Financial Econometrics", "Macro & Monetary", "Other"];
 const SLEEVES=[["trend_cta", "Trend / CTA"], ["carry", "Carry"], ["fx", "FX"], ["rates_credit", "Rates & credit"], ["commodities", "Commodities"], ["macro_regime", "Macro regime"], ["cross_asset", "Cross-asset"], ["vol_options", "Vol & options"], ["equity_xs", "Equity cross-section"], ["microstructure", "Microstructure"], ["other", "Other"]];
 const SLEEVE_LABEL=Object.fromEntries(SLEEVES);
@@ -2043,7 +2054,7 @@ function loadIndex(cb){
   Promise.all([
     fetch('vec.json').then(r=>r.json()),
     fetch('vec.bin').then(r=>r.arrayBuffer()),
-    ARCHIVE_DATA?Promise.resolve(ARCHIVE_DATA):fetch('archive.json').then(r=>r.json()),
+    ARCHIVE_DATA?Promise.resolve(ARCHIVE_DATA):fetchArchive(),
   ]).then(([meta,buf,arch])=>{
     VEC_UIDS=meta.uids;VEC=new Int8Array(buf);VEC_DIM=meta.dim||0;VEC_SHARD=meta.shard||64;
     VEC_MODEL=meta.model||'';VEC_BUILD=meta.build||'';
@@ -3724,7 +3735,7 @@ function loadArchive(cb){
   if(archiveLoading)return;
   archiveLoading=true;
   $('view').innerHTML='<div class="empty">Loading the full archive…</div>';
-  fetch('archive.json').then(r=>r.json()).then(d=>{
+  fetchArchive().then(d=>{
     ARCHIVE_DATA=d;
     d.forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
     archiveLoading=false;
