@@ -1,0 +1,8 @@
+# Daily digest
+
+Written by the Research Digest workflow after each day's run. Dates are UTC.
+The papers themselves are in the private site, not in this repository.
+
+| Date | New papers | In the archive | Waiting for a score |
+|---|---:|---:|---:|
+| 2026-12-16 | 271 | 26,259 | 3,555 |
