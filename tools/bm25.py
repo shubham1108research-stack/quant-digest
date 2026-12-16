@@ -246,11 +246,12 @@ def build_meta(args):
     The title is counted twice so a term in the title outranks the same term
     deep in an abstract. Built from state.db, which prepare_deploy has.
     """
+    import archive_files                                # noqa: E402
     import store                                        # noqa: E402
     arch = DOCS / "archive.json"
     if not arch.exists():
         raise SystemExit("[bm25m] docs/archive.json is missing; run portal.build first")
-    want = {x.get("uid"): x for x in json.loads(arch.read_text(encoding="utf-8")) if x.get("uid")}
+    want = {x.get("uid"): x for x in archive_files.read(DOCS) if x.get("uid")}
     con = store.connect()
     uids, doclen, tf_by_doc = [], [], []
     df = collections.Counter()

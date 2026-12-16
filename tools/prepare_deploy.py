@@ -173,6 +173,14 @@ def main():
         f = docs / name
         print(f"    {name:<12} {'%.1f MB' % (f.stat().st_size/1e6) if f.exists() else 'MISSING'}",
               flush=True)
+    # Pages refuses a file over 25 MiB and the deploy dies with it. Say so while
+    # there is still room to act.
+    for f in sorted(docs.rglob("*")):
+        if f.is_file() and f.stat().st_size > 18e6:
+            print(f"::warning::{f.relative_to(docs)} is {f.stat().st_size/1e6:.1f} MB; "
+                  f"Cloudflare Pages refuses files over 26.2 MB", flush=True)
+    for f in sorted(docs.glob("archive-*-*.json")):
+        print(f"    {f.name} {f.stat().st_size/1e6:.1f} MB", flush=True)
     shards = len(list((docs / "abs").glob("*.json"))) if (docs / "abs").exists() else 0
     print(f"    abs/         {shards} shards", flush=True)
 

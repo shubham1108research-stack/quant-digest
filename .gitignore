@@ -153,3 +153,6 @@ docs/m/feed.json
 # sha of the portal lists as pulled from R2 (tools/dbsync.py)
 .lists.base.json
 .state.base
+
+# parts of the archive, written by portal.build (archive_files.py)
+docs/archive-*-*.json
