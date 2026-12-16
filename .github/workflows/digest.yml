@@ -117,6 +117,8 @@ jobs:
           # main.py runs once per UTC day; FORCE_RUN=true (the workflow's
           # `force` input) runs it again on demand.
           FORCE_RUN: ${{ github.event.inputs.force }}
+          # free key: Semantic Scholar refuses keyless calls from GitHub
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
