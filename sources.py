@@ -548,7 +548,12 @@ def practitioner(log) -> list[dict]:
     out = []
     for label, (url, section) in config.PRACTITIONER_FEEDS.items():
         try:
-            feed = feedparser.parse(url, agent=UA["User-Agent"])
+            # through requests for its timeout: feedparser's own fetch has none,
+            # and one silent host would hold up the whole digest
+            r = requests.get(url, headers=UA, timeout=30)
+            feed = feedparser.parse(r.content)
+            if not feed.entries:
+                log(f"[practitioner] '{label}' returned no posts (HTTP {r.status_code})")
         except Exception as e:                       # noqa: BLE001
             log(f"[practitioner] '{label}' failed: {type(e).__name__}: {e}")
             continue
