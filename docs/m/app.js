@@ -279,6 +279,21 @@
       '<button class="btn small" data-act="reload">Try again</button></div>';
     return '';
   }
+  // every practitioner post (m/prac.json), newest first, with a source filter
+  function viewPrac() {
+    var L = LAZY['m/prac'];
+    if (!L || L.state !== 'ok') { lazy('m/prac', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('m/prac'); }
+    var n = {}, cur = PICK.prac || '';
+    L.data.forEach(function (x) { var s = src(x); n[s] = (n[s] || 0) + 1; });
+    if (!n[cur]) cur = '';
+    var rows = cur ? L.data.filter(function (x) { return src(x) === cur; }) : L.data;
+    return '<label class="picker">Source<select data-pick="prac"><option value="">All sources (' + fmtN(L.data.length) + ')</option>' +
+      Object.keys(n).sort(function (a, b) { return n[b] - n[a] || a.localeCompare(b); }).map(function (s) {
+        return '<option value="' + esc(s) + '"' + (s === cur ? ' selected' : '') + '>' + esc(s) + ' (' + fmtN(n[s]) + ')</option>';
+      }).join('') + '</select></label>' +
+      '<div class="dateline">' + esc(cur || 'Practitioners & blogs') + ' <span>· ' + fmtN(rows.length) + ' posts, newest first</span></div>' +
+      list(rows, 'prac:' + cur, 'No practitioner posts yet.');
+  }
   function viewToday() {
     var html = segBar(SEGS, SEG, 'seg'), items = FEED.items;
     if (SEG === 'weekly') return html + viewWeekly();
@@ -294,6 +309,7 @@
         (SEG === 'monthly' ? ' most-cited new journal papers' : ' NBER finance working papers') + '</span></div>' +
         list(rows, SEG + ':' + p.cur, 'Nothing for this month.');
     }
+    if (SEG === 'prac') return html + viewPrac();
     if (!items.length) return html + (feedNote() || '<div class="note">No papers in the feed yet.</div>');
     if (SEG === 'desk') {
       var g = items.filter(function (x) { return (x.desk_fit || 0) >= 2; })
@@ -305,11 +321,6 @@
       var w = items.filter(function (x) { return x.watchlist; }).sort(byDate);
       return html + '<div class="dateline">Watched authors <span>· ' + w.length + '</span></div>' +
         list(w, 'watched', 'No watched authors in this window.');
-    }
-    if (SEG === 'prac') {
-      var pr = items.filter(isPrac).sort(byDate);
-      return html + '<div class="dateline">Practitioners & blogs <span>· last ' + (FEED.window_days || 30) + ' days · ' + pr.length + '</span></div>' +
-        list(pr, 'prac', 'No practitioner posts in this window.');
     }
     // Recent: the last seven days, grouped by tier, best first.
     var latest = items.reduce(function (m, x) { return day(x) > m ? day(x) : m; }, '');
