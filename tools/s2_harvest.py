@@ -75,10 +75,16 @@ def _headers():
 
 
 class Budget:
-    """Requests are the scarce resource, so they are counted, not the rows."""
+    """Requests are the scarce resource, so they are counted, not the rows.
 
-    def __init__(self, n):
+    Time is bounded too. When S2 is busy a request costs up to a minute of
+    waiting, so 2,400 of them outlast the job: every run on 2026-12-17 was
+    killed at its 4-hour limit before state.db was stored, losing the lot.
+    """
+
+    def __init__(self, n, minutes=0):
         self.left = n
+        self.stop_at = time.monotonic() + minutes * 60 if minutes else None
         self.used = 0
         self.throttled = 0
 
@@ -87,7 +93,10 @@ class Budget:
         self.used += 1
 
     def __bool__(self):
-        return self.left > 0
+        return self.left > 0 and not self.out_of_time()
+
+    def out_of_time(self):
+        return self.stop_at is not None and time.monotonic() >= self.stop_at
 
 
 # How often work is written down. A 2,400-request run is two hours, and
@@ -193,7 +202,7 @@ def cmd_refs(args):
             f"at {PAUSE:.1f}s apart (~{args.max_requests*PAUSE/60:.0f} min)")
         return 0
 
-    budget = Budget(args.max_requests)
+    budget = Budget(args.max_requests, args.max_minutes)
     got = collections.Counter()
     rows, marks = [], []
     # Bounded by the BUDGET, not by the queue: the run stops when requests run
@@ -236,7 +245,8 @@ def cmd_refs(args):
 
     _flush(con, rows, marks)
     prog.done()
-    log(f"[harvest] spent {budget.used} requests ({budget.throttled} throttled), "
+    log(f"[harvest] spent {budget.used} requests ({budget.throttled} throttled"
+        f"{', stopped by the clock' if budget.out_of_time() else ''}), "
         f"stored {len(rows):,} references")
     for k, v in got.most_common():
         log(f"[harvest]    {k:<12} {v:,}")
@@ -264,7 +274,7 @@ def cmd_match(args):
         log(f"[harvest] DRY RUN: would spend up to {args.max_requests} requests")
         return 0
 
-    budget = Budget(args.max_requests)
+    budget = Budget(args.max_requests, args.max_minutes)
     got = collections.Counter()
     for uid, title in todo:
         if not budget:
@@ -472,7 +482,7 @@ def cmd_authors(args):
             f"across {sum(len(v) for v in resolved.values())} author profiles")
         return 0
 
-    budget = Budget(args.max_requests)
+    budget = Budget(args.max_requests, args.max_minutes)
     got = collections.Counter()
     found = []
     for want, ids in sorted(resolved.items()):
@@ -567,7 +577,7 @@ def cmd_discover(args):
         log(f"[harvest]   sample terms: {terms[:8]}")
         return 0
 
-    budget = Budget(args.max_requests)
+    budget = Budget(args.max_requests, args.max_minutes)
     got = collections.Counter()
     fresh, seen = [], set()
     for term in terms:
@@ -628,6 +638,8 @@ def main():
     for name in ("refs", "match", "authors", "discover"):
         p = sub.add_parser(name)
         p.add_argument("--max-requests", type=int, default=RATE_REQUESTS)
+        p.add_argument("--max-minutes", type=float, default=0,
+                       help="stop and save after this long (0 = no limit)")
         p.add_argument("--dry-run", action="store_true")
         if name == "discover":
             p.add_argument("--since", type=int, default=2024,
