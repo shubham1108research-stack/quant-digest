@@ -62,7 +62,7 @@ on:
         options: [refs, match, authors, discover]
         default: refs
       max_requests:
-        description: "Request budget (2400 = ~2h at the public rate; 7200 is the 6h job ceiling)"
+        description: "Request budget (a run also stops and saves after 90 minutes)"
         required: false
         default: "2400"
       dry_run:
@@ -84,9 +84,9 @@ concurrency:
 jobs:
   harvest:
     runs-on: ubuntu-latest
-    # A 100-request run at one per 3s is ~5 minutes of sleeping; the cap allows
-    # a much larger manual burst without the job being killed mid-write.
-    timeout-minutes: 240
+    # The harvest stops itself after 90 minutes; this leaves room for a pull, a
+    # push and one last backoff.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -95,6 +95,7 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Fetch state.db
+        id: fetch
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -117,7 +118,8 @@ jobs:
             BUDGET=2400
           fi
           echo "action=$ACTION budget=$BUDGET"
-          python tools/s2_harvest.py "$ACTION" --max-requests "$BUDGET" \
+          # 90 minutes: every other state.db job waits while this one runs.
+          python tools/s2_harvest.py "$ACTION" --max-requests "$BUDGET" --max-minutes 90 \
             ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
 
       # `authors` and `discover` write CANDIDATES to export/ rather than into
@@ -134,8 +136,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      # always: a run killed at its timeout must still store its checkpoints.
       - name: Store state.db
-        if: ${{ github.event.inputs.dry_run != 'true' }}
+        if: ${{ always() && steps.fetch.outcome == 'success' && github.event.inputs.dry_run != 'true' }}
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
