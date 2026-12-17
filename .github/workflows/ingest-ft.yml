@@ -33,6 +33,7 @@ concurrency:
   # docs/ft is written here and tarred to R2, and state.db records the parse.
   # Share the writers' lock so two uploads cannot race.
   group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
 jobs:

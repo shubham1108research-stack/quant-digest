@@ -54,6 +54,7 @@ concurrency:
   # run's work is silently discarded. Export does not write, but it shares the
   # group so it can never read a half-written database either.
   group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
 jobs:

@@ -42,6 +42,7 @@ permissions:
 concurrency:
   # Writes to state.db, so it shares the writers' lock.
   group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
 jobs:

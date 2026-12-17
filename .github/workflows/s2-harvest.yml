@@ -78,6 +78,7 @@ concurrency:
   # and one run's work is silently discarded. cancel-in-progress stays false --
   # a cancelled drip loses the requests it already spent.
   group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
 jobs:
