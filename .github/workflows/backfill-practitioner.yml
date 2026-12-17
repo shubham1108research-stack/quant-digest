@@ -45,6 +45,7 @@ concurrency:
   # state.db is binary and cannot be merged; share the digest's lock so two
   # writers never race on it.
   group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
 jobs:

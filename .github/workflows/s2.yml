@@ -51,6 +51,7 @@ concurrency:
   # state.db is binary: two writers rebase into an unmergeable conflict and one
   # run's work is silently discarded.
   group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
 jobs:
