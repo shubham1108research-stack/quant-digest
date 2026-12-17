@@ -96,7 +96,11 @@ def reason_for(title, d, horizon):
         why = scoring.off_scope(title, d.get("abstract"), src, d.get("doi"))
         if why:
             return "off_scope_" + why
-    if not ((d.get("abstract") or "").strip() or (d.get("summary") or "").strip()):
+    # Practitioner posts (section 4) come from chosen sources and often have only
+    # a title and a link, which is still worth listing. On 2026-12-17 this rule
+    # hid all 837 articles imported from the owner's approved lists.
+    if str(d.get("section")) != "4" and not (
+            (d.get("abstract") or "").strip() or (d.get("summary") or "").strip()):
         return "no_text"
     return ""
 
