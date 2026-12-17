@@ -258,7 +258,54 @@ PRACTITIONER_FEEDS = {
     # which arrives by mail and so does not care what the WAF thinks of the
     # runner's address.
     # "Macrosynergy": ("https://macrosynergy.com/research/feed/", 4),
+
+    # Added 2026-12-17; each answered a GitHub runner that day. No feed found:
+    # Winton, Aspect, Quantica, Campbell, Top Traders Unplugged, GMO, PIMCO,
+    # Acadian, Robeco, Bridgewater, Quant Insight.
+    "Capital Fund Management": ("https://www.cfm.com/feed/", 4),
+    "Graham Capital": ("https://www.grahamcapital.com/feed/", 4),
+    "Return Stacked Portfolio Solutions": ("https://www.returnstacked.com/feed/", 4),
+    "Elm Wealth": ("https://elmwealth.com/feed/", 4),
+    "Two Centuries Investments": ("https://twocenturies.com/blog?format=rss", 4),
+    "Allocate Smartly": ("https://allocatesmartly.com/feed/", 4),
+    "Robot Wealth": ("https://robotwealth.com/feed/", 4),
+    "Rob Carver": ("https://qoppac.blogspot.com/feeds/posts/default?alt=rss", 4),
+    "Disciplined Systematic Global Macro Views":
+        ("https://mrzepczynski.blogspot.com/feeds/posts/default?alt=rss", 4),
+    "Prometheus Research": ("https://prometheus-macro.com/feed", 4),
+    "Harbourfront Quantitative Finance": ("https://harbourfrontquant.substack.com/feed", 4),
+    "QuantSeeker": ("https://quantseeker.substack.com/feed", 4),
+    "VertoxQuant": ("https://vertoxquant.com/feed", 4),
+    "Quantitativo": ("https://quantitativo.com/feed", 4),
+    "Alpha in Academia": ("https://alphainacademia.com/feed", 4),
+    "Trading Research Hub": ("https://tradingresearchub.com/feed", 4),
+    "TradeQuantiX": ("https://tradequantixnewsletter.com/feed", 4),
+    "Turnleaf Analytics": ("https://turnleafanalytics.com/feed/", 4),
+    "Amundi Research Center": ("https://research-center.amundi.com/rss.xml", 4),
+    "VoxEU": ("https://cepr.org/rss/vox-content", 4),
+    "Bank Underground": ("https://bankunderground.co.uk/feed/", 4),
+    "FEDS Notes": ("https://www.federalreserve.gov/feeds/feds_notes.xml", 4),
+    "FEDS Working Papers": ("https://www.federalreserve.gov/feeds/feds.xml", 1),
+    "ECB Working Papers": ("https://www.ecb.europa.eu/rss/wppub.html", 1),
 }
+# Broad feeds: keep only posts whose title or summary is about the desk's work.
+PRACTITIONER_DESK_ONLY = ("Amundi Research Center", "VoxEU", "Turnleaf Analytics",
+                          "Trading Research Hub")
+PRACTITIONER_DESK_TERMS = (
+    r"trend.follow|managed futures|\bctas?\b|momentum|\bcarry\b|cross.asset|yield|"
+    r"term premi|\bbonds?\b|treasur|duration|currenc|\bfx\b|exchange rate|dollar|"
+    r"commodit|futures|volatil|regime|nowcast|forecast|monetary|central bank|"
+    r"interest rate|\brates?\b|inflation|tail risk|risk premi|risk parity|systematic|"
+    r"portfolio (construct|optimi)|liquidity|backtest")
+# Never research: adverts, hiring, routine account notices.
+PRACTITIONER_SKIP = (r"podcast|webinar|shortlisted|award|\bhiring\b|job opening|"
+                     r"(scientist|engineer|analyst|developer) [-\u2013]|ask me anything|"
+                     r"crypto|bitcoin|performance update")
+# The six feeds collected before that rule existed stay unfiltered.
+PRACTITIONER_UNFILTERED = ("Alpha Architect", "Quantpedia",
+                           "Newfound / Flirting with Models",
+                           "NY Fed Liberty Street Economics",
+                           "BIS Working Papers", "Verdad")
 
 # ---- Asset-manager house research (headless Playwright) -------------
 # JS-rendered sites with no RSS. Each entry: (insights URL, href regex that

@@ -548,7 +548,12 @@ def practitioner(log) -> list[dict]:
     out = []
     for label, (url, section) in config.PRACTITIONER_FEEDS.items():
         try:
-            feed = feedparser.parse(url, agent=UA["User-Agent"])
+            # through requests for its timeout: feedparser's own fetch has none,
+            # and one silent host would hold up the whole digest
+            r = requests.get(url, headers=UA, timeout=30)
+            feed = feedparser.parse(r.content)
+            if not feed.entries:
+                log(f"[practitioner] '{label}' returned no posts (HTTP {r.status_code})")
         except Exception as e:                       # noqa: BLE001
             log(f"[practitioner] '{label}' failed: {type(e).__name__}: {e}")
             continue
@@ -559,8 +564,20 @@ def practitioner(log) -> list[dict]:
                 continue
             raw = e.get("description", "") or e.get("summary", "")
             authors, abstract = _split_byline(raw, _clean(e.get("author", "")))
+            title = re.sub(r"^FEDS (Note|Paper):\s*", "", _clean(e.get("title", "")))
+            # a title reused every week would count as one post: the archive
+            # knows a blog post by its title
+            if d and re.fullmatch(r"(weekly|monthly|recent)\b.*\b(recap|research|roundup)",
+                                  title, re.I):
+                title += f" ({d.date().isoformat()})"
+            if label not in config.PRACTITIONER_UNFILTERED:
+                if not title or re.search(config.PRACTITIONER_SKIP, title, re.I):
+                    continue
+                if (label in config.PRACTITIONER_DESK_ONLY and not re.search(
+                        config.PRACTITIONER_DESK_TERMS, f"{title} {abstract[:400]}", re.I)):
+                    continue
             item = {
-                "title": _clean(e.get("title", "")),
+                "title": title,
                 "authors": authors,
                 # was hardcoded to 600, left from before ABSTRACT_CHARS rose to
                 # 1500 -- the LLM now reads 1500, so 600 threw away the half of
