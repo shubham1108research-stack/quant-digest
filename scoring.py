@@ -495,3 +495,30 @@ def composite_entries(items: list[dict], n: int) -> list[dict]:
         })
     out.sort(key=lambda e: e["composite"], reverse=True)
     return out[:n]
+
+
+def rank_within_topic(rows: list[dict]) -> int:
+    """Set each rated row's `score` to its standing within its own topic.
+
+    The category sets the range (config.SCORE_BANDS) and the rubric levels
+    (config.SCORE_WEIGHTS) set the place in it: the mid-rank percentile among
+    rows of the same topic AND category, so a core macro paper competes with
+    core macro papers. Takes exported rows (levels are plain 0-3 ints) and never
+    touches state.db, whose rank_score stays as each scorer wrote it. Unrated
+    rows are left alone. Returns how many rows were ranked."""
+    import bisect
+    import config
+    groups: dict = {}
+    for r in rows:
+        if r.get("score") is None or r.get("relevance_category") not in config.SCORE_BANDS:
+            continue
+        q = sum(w * (r.get(k) or 0) for k, w in config.SCORE_WEIGHTS.items())
+        groups.setdefault((r.get("topic") or "Other", r["relevance_category"]), []).append((q, r))
+    for (_, cat), members in groups.items():
+        lo, hi = config.SCORE_BANDS[cat]
+        qs = sorted(q for q, _ in members)
+        for q, r in members:
+            pct = (bisect.bisect_left(qs, q) + bisect.bisect_right(qs, q)) / 2 / len(qs)
+            r["score"] = round(lo + (hi - lo) * pct)
+            r["relevance_posterior"] = r["score"] / 100
+    return sum(map(len, groups.values()))

@@ -65,6 +65,11 @@ def log(m):
 # desk_fit above 0, and stays retired otherwise (now with Claude's score). Any
 # other retirement (junk title, no text, future date, off_scope_*) is left as it
 # is. Ordinary queue files (q-*.json) keep the never-overwrite rule.
+#
+# A file named rescore-claude-*.json is a blind second look at papers Claude
+# itself rated, and may replace a CLAUDE score and nothing else. It is never
+# picked up automatically: claude-import.yml only collects q-*.json, so it has
+# to be named in a manual run.
 RESCORABLE_RETIREMENTS = ("off_topic_indiscriminate_source", "adjacent_no_desk_fit")
 
 
@@ -87,6 +92,7 @@ def import_scores(con, path) -> int:
     is a paid call, and the existing abstract-based vector stays valid.
     """
     rescore = pathlib.Path(path).name.startswith("rescore-")
+    own = pathlib.Path(path).name.startswith("rescore-claude-")
     raw = pathlib.Path(path).read_text(encoding="utf-8")
     arr = json.loads(raw)
     uid_of = {int(o["i"]): o["uid"] for o in arr}
@@ -101,11 +107,14 @@ def import_scores(con, path) -> int:
             why["uid not in state.db"] += 1
             continue
         it = json.loads(row[0] or "{}")
+        if own and (it.get("rank_score") is None or it.get("scored_by") != "claude"):
+            why["not Claude-scored -- left alone"] += 1
+            continue
         if it.get("rank_score") is not None:
             if not rescore:
                 why["already scored -- left alone"] += 1
                 continue
-            if it.get("scored_by") == "claude":
+            if it.get("scored_by") == "claude" and not own:
                 why["already Claude-scored -- left alone"] += 1
                 continue
             why["replaced a %s score" % (it.get("scored_by") or "non-Claude")] += 1
