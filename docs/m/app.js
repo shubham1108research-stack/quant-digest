@@ -777,7 +777,7 @@
     var lvl = function (v) { return v == null ? '–' : v + '/3'; };
     var pct = function (v) { return v == null ? '–' : Math.round(v * 100) + '%'; };
     var has = x.generality != null || x.contribution != null || x.testability != null || x.relevance_posterior != null;
-    var rub = has ? rbar('Relevance (vs history)', pct(x.relevance_posterior), (x.relevance_posterior || 0) * 100) +
+    var rub = has ? rbar('Relevance', pct(x.relevance_posterior), (x.relevance_posterior || 0) * 100) +
       rbar('Generality', lvl(x.generality), (x.generality || 0) / 3 * 100) +
       rbar('Contribution' + (x.novelty_type && x.novelty_type !== 'none' ? ' (' + x.novelty_type + ')' : ''), lvl(x.contribution), (x.contribution || 0) / 3 * 100) +
       rbar('Testability', lvl(x.testability), (x.testability || 0) / 3 * 100) +

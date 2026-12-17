@@ -83,6 +83,7 @@ def _export(con) -> list[dict]:
             # practitioners aren't LLM-summarised -> fall back to their RSS blurb
             "summary": m.get("summary") or m.get("why") or (m.get("abstract") or "")[:400],
         })
+    scoring.rank_within_topic(out)
     out.sort(key=lambda x: (x["seen"] or "", x["date"] or ""), reverse=True)
     return out
 
@@ -1202,7 +1203,7 @@ function entry(x,rank){
   const ctype=(x.novelty_type&&x.novelty_type!=='none')?' ('+esc(x.novelty_type)+')':'';
   const hasScores=(x.generality!=null||x.contribution!=null||x.testability!=null||x.novelty_posterior!=null);
   const subs=hasScores?'<div class="subs">'+[
-    _subBar('Relevance (vs history)',x.relevance_posterior!=null?Math.round(x.relevance_posterior*100)+'%':'–',(x.relevance_posterior||0)*100),
+    _subBar('Relevance',x.relevance_posterior!=null?Math.round(x.relevance_posterior*100)+'%':'–',(x.relevance_posterior||0)*100),
     _subBar('Generality',lvl(x.generality),(x.generality||0)/3*100),
     _subBar('Contribution'+ctype,lvl(x.contribution)+prov,(x.contribution||0)/3*100),
     _subBar('Testability',lvl(x.testability),(x.testability||0)/3*100),
@@ -4365,7 +4366,7 @@ function showDetail(url){
   const label=x._displayLabel||'rating';
   const rub=hasScores?'<div class="drubh"><span>Rubric</span><em>'+
       (dv!=null?dv+' / 100 '+esc(label):'not scored')+'</em></div><div class="drub">'+[
-    _subBar('Relevance (vs history)',x.relevance_posterior!=null?Math.round(x.relevance_posterior*100)+'%':'\u2013',(x.relevance_posterior||0)*100),
+    _subBar('Relevance',x.relevance_posterior!=null?Math.round(x.relevance_posterior*100)+'%':'\u2013',(x.relevance_posterior||0)*100),
     _subBar('Generality',lvl(x.generality),(x.generality||0)/3*100),
     _subBar('Contribution'+ctype,lvl(x.contribution)+prov,(x.contribution||0)/3*100),
     _subBar('Testability',lvl(x.testability),(x.testability||0)/3*100),

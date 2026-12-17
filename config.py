@@ -776,6 +776,13 @@ RELEVANCE_LR = {                     # likelihood ratio by LLM relevance_categor
     "off_topic": 0.15,               # not finance / no testable content -> against
 }
 RELEVANCE_CONFIDENCE = 0.75          # Recent's gate: relevance posterior >= this
+# The score the site SHOWS (and Recent gates on) is not that posterior: it
+# depends on topic and category alone, and its July priors capped a core macro
+# paper at 14/100. scoring.rank_within_topic ranks each paper against the others
+# of its own topic and category, inside that category's range.
+SCORE_BANDS = {"core_fit": (60, 100), "adjacent": (25, 59), "off_topic": (0, 20)}
+SCORE_WEIGHTS = {"desk_fit": 3, "relevance": 2, "contribution": 1,
+                 "testability": 1, "generality": 1}
 #   Raised to 0.75 (per request) so Recent surfaces only high-confidence
 #   relevant work -- core_fit in the strong-prior areas (Asset Pricing ~0.90,
 #   Derivatives ~0.88, Volatility ~0.88, Portfolio ~0.84, Microstructure ~0.82,
