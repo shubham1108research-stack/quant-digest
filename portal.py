@@ -127,6 +127,23 @@ def _write_mobile_feed(docs, data) -> None:
         json.dumps(feed, separators=(",", ":"), default=str), encoding="utf-8")
 
 
+def _write_mobile_prac(docs, data) -> None:
+    """docs/m/prac.json: every practitioner post, for the phone's Practitioners
+    list. feed.json stops at 30 days, which hid nearly all of them. Read only
+    when that list is opened, so a normal launch stays small."""
+    rows = []
+    for x in data:
+        if str(x.get("section")) != "4":
+            continue
+        r = {k: x.get(k) for k in ("uid", "title", "url", "source", "section", "date", "sleeves")}
+        r["authors"] = str(x.get("authors") or "")[:80]
+        r["summary"] = str(x.get("summary") or "")[:240]
+        rows.append({k: v for k, v in r.items() if v not in (None, "", [])})
+    rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
+    (docs / "m" / "prac.json").write_text(
+        json.dumps(rows, separators=(",", ":"), default=str), encoding="utf-8")
+
+
 def _write_weekly(docs, con, data) -> None:
     """docs/weekly.json: the weekly Macro Quant Digest editions (Weekly tab).
 
@@ -186,6 +203,7 @@ def build(con) -> int:
         separators=(",", ":"), ensure_ascii=False, default=str), encoding="utf-8")
     archive_files.write(docs, data)      # split: see that module for why
     _write_mobile_feed(docs, data)
+    _write_mobile_prac(docs, data)
     _write_weekly(docs, con, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
