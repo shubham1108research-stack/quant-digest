@@ -5,11 +5,14 @@ dead feed never kills the run.
 """
 
 import datetime as dt
+import email.header
+import email.utils
 import html as _html
 import json
 import os
 import re
 import time
+import urllib.parse
 
 import feedparser
 import requests
@@ -1392,6 +1395,100 @@ def _parse_claude_digest(msg, sender: str, log) -> list[dict]:
     return out
 
 
+# Macrosynergy's site refuses our collector, but Ralph Sueppel's mailing list
+# announces every research note: the subject is the title, the text is a summary
+# and one button links to the note.
+_MS_HOST = "macrosynergy.com"
+_MS_CLICKS = "clicks.quant.macrosynergy.com"
+_MS_SINCE_DAYS = 120
+_MS_LINK = re.compile(r'<a[^>]+href=["\'](https?://[^"\']+)["\'][^>]*>(.*?)</a>', re.I | re.S)
+
+
+def _macrosynergy_target(url: str) -> str:
+    """Where the mail's tracked link leads, or ''. Reads redirect headers only,
+    from Macrosynergy's own link host, and never opens the article's site."""
+    for _ in range(5):
+        u = urllib.parse.urlsplit(url)
+        if u.netloc.lower().removeprefix("www.") == _MS_HOST:
+            return f"https://{_MS_HOST}{u.path}" if u.path.startswith("/research/") else ""
+        if u.netloc.lower() != _MS_CLICKS:
+            return ""
+        r = requests.get(url, headers=UA, timeout=30, allow_redirects=False, stream=True)
+        loc = r.headers.get("Location")
+        r.close()
+        if not loc:
+            return ""
+        url = urllib.parse.urljoin(url, loc)
+    return ""
+
+
+def _parse_macrosynergy(msg) -> dict | None:
+    """One research-note mail -> one practitioner post. None for any other mail
+    (data-product notices have no "Full research note" button)."""
+    page = "".join((p.get_payload(decode=True) or b"").decode(p.get_content_charset() or "utf-8", "replace")
+                   for p in msg.walk() if p.get_content_type() == "text/html")
+    link = next((m for m in _MS_LINK.finditer(page) if "full research note" in _clean(m[2]).lower()), None)
+    if not link:
+        return None
+    url = _macrosynergy_target(_html.unescape(link[1]))
+    if not url:
+        raise ValueError("link did not lead to a research note")
+    subject = str(email.header.make_header(email.header.decode_header(msg.get("Subject") or "")))
+    title = re.sub(r"\s*-\s*correct(ed)? link\s*$", "", _clean(subject), flags=re.I)
+    before = re.sub(r"<(head|style|script|title)\b.*?</\1>", " ", page[:link.start()], flags=re.I | re.S)
+    text = _clean(re.sub(r"<!--.*?-->", " ", before, flags=re.S))
+    return {"title": title[:300], "authors": "Ralph Sueppel", "abstract": text[:3000], "url": url,
+            "date": email.utils.parsedate_to_datetime(msg["Date"]).date().isoformat(),
+            "source": "Macrosynergy", "section": 4}
+
+
+def _macrosynergy_mail(M, seen: set, log, con) -> tuple[list, list]:
+    """Looks outside the labelled folders, but asks Gmail for this one sender."""
+    boxes = [b.decode("utf-8", "replace") for b in (M.list()[1] or []) if b]
+    box = next((b.rsplit('"', 2)[-2] for b in boxes if "\\All" in b), None)
+    if not box or M.select(f'"{box}"', readonly=True)[0] != "OK":
+        log("[macrosynergy] no All Mail folder; skipping")
+        return [], []
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=_MS_SINCE_DAYS)).strftime("%d-%b-%Y")
+    _, data = M.search(None, "SINCE", since, "X-GM-RAW", '"from:quant.macrosynergy.com"')
+    held = {}
+    if con is not None:
+        for uid, url in con.execute("SELECT uid, url FROM items WHERE url LIKE '%macrosynergy.com/%'"):
+            held[(url or "").split("?")[0].rstrip("/").replace("://www.", "://")] = uid
+    out, done, filled = [], [], 0
+    for num in reversed(data[0].split() if data and data[0] else []):   # newest first
+        _, raw = M.fetch(num, "(BODY.PEEK[])")
+        if not raw or not raw[0]:
+            continue
+        msg = email.message_from_bytes(raw[0][1])
+        mid = (msg.get("Message-Id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        try:
+            it = _parse_macrosynergy(msg)
+        except Exception as e:                         # noqa: BLE001
+            log(f"[macrosynergy] one mail not read ({type(e).__name__}); will retry")
+            continue
+        done.append(mid)
+        if not it or any(it["url"] == x["url"] or it["title"] == x["title"] for x in out):
+            continue
+        uid = held.get(it["url"].rstrip("/"))
+        if not uid:
+            out.append(it)
+            continue
+        # The archive has the note: titles differ between site and mail, so the
+        # address decides. Give it the summary if it has none; change nothing else.
+        import store                                   # noqa: PLC0415
+        row = con.execute("SELECT meta FROM items WHERE uid=?", (uid,)).fetchone()
+        if it["abstract"] and not (json.loads(row[0]).get("abstract") or "").strip():
+            store.update_meta(con, uid, {"abstract": it["abstract"], "abstract_source": "macrosynergy-mail"})
+            con.execute("DELETE FROM embeddings WHERE uid=?", (uid,))
+            con.commit()
+            filled += 1
+    log(f"[macrosynergy] {len(done)} new mails: {len(out)} new notes, {filled} summaries added to held notes")
+    return out, done
+
+
 def inbox(log, con=None) -> list[dict]:
     """Papers and posts that publishers mailed to the subscription address."""
     if not (IMAP_USER and IMAP_PASS):
@@ -1460,6 +1557,12 @@ def inbox(log, con=None) -> list[dict]:
                 out += got
                 fresh_ids.append(mid)
                 log(f"[inbox]   {dom:<26} {len(got):>3} items  {subject[:44]}")
+        try:
+            got, ids = _macrosynergy_mail(M, seen, log, con)
+            out += got
+            fresh_ids += ids
+        except Exception as e:                         # noqa: BLE001
+            log(f"[macrosynergy] skipped: {type(e).__name__}")
     finally:
         try:
             M.logout()
