@@ -1,0 +1,95 @@
+name: Export Abstracts (encrypted)
+# Hands the owner the archive's own title/abstract text for papers Claude
+# rated, so a second rating can be checked against the same text the first
+# one saw.
+#
+# This repository is PUBLIC, so the text never appears in a log or in the
+# clear in an artifact: it is encrypted with a public key supplied at dispatch
+# (RSA-wrapped AES-256 key), and only the holder of the matching private key
+# can read the artifact. The artifact is kept for one day. Logs print counts.
+# Read-only: state.db is pulled and never pushed.
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey:
+        description: "Base64 of an RSA public key in PEM form"
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Collect score files
+        run: |
+          git fetch -q --depth=1 origin claude-scores
+          git checkout -q FETCH_HEAD -- claude_scores
+
+      - name: Fetch state.db
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+
+      - name: Select and write
+        run: |
+          python - <<'EOF'
+          import glob, json, sqlite3
+          q, redone = set(), set()
+          for f in glob.glob("claude_scores/*.json"):
+              d = json.load(open(f, encoding="utf-8"))
+              d = d if isinstance(d, list) else next((v for v in d.values() if isinstance(v, list)), [])
+              uids = {x["uid"] for x in d if isinstance(x, dict) and x.get("uid")}
+              (q if f.split("/")[-1].startswith("q-") else redone).update(uids)
+          out = {}
+          con = sqlite3.connect("state.db")
+          for uid, title, source, meta in con.execute("SELECT uid, title, source, meta FROM items"):
+              m = json.loads(meta or "{}")
+              if m.get("retired") or uid in redone:
+                  continue
+              if not (uid in q or m.get("scored_by") == "claude"):
+                  continue
+              keep = ("relevance", "relevance_category", "generality", "contribution",
+                      "testability", "desk_fit", "topic", "rank_score", "scored_by")
+              out[uid] = {"title": title, "source": source or "", "in_q": uid in q,
+                          "authors": str(m.get("authors") or "")[:200],
+                          "abstract": (m.get("abstract") or "")[:2000],
+                          **{k: m.get(k) for k in keep}}
+          json.dump(out, open("export.json", "w", encoding="utf-8"), ensure_ascii=False)
+          n = len(out)
+          print(f"papers {n}, from score files {sum(v['in_q'] for v in out.values())}, "
+                f"with abstract {sum(len(v['abstract']) >= 200 for v in out.values())}")
+          EOF
+
+      - name: Encrypt
+        env:
+          PUBKEY: ${{ github.event.inputs.pubkey }}
+        run: |
+          echo "$PUBKEY" | base64 -d > pub.pem
+          openssl rand -out k.bin 32
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:k.bin -in export.json -out export.json.enc
+          openssl pkeyutl -encrypt -pubin -inkey pub.pem \
+            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in k.bin -out k.bin.enc
+          rm -f export.json k.bin state.db
+          ls -l export.json.enc k.bin.enc | awk '{print $5, $9}'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abstracts-encrypted
+          path: |
+            export.json.enc
+            k.bin.enc
+          retention-days: 1
