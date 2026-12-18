@@ -88,6 +88,8 @@ _BOILERPLATE = (
     "marketing communication", "may only be accessed by", "cookie",
     "professional investor", "institutional investor", "terms and conditions",
     "by accessing this website", "privacy policy", "not intended for",
+    # Man's link-out notice, stored as the abstract of two posts by Dec 2026
+    "you are leaving", "third-party website",
 )
 
 

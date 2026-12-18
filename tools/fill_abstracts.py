@@ -163,7 +163,9 @@ def main():
             d = json.loads(meta)
         except Exception:                               # noqa: BLE001
             d = {}
-        if (d.get("abstract") or "").strip():
+        # a link or a site notice stored as the abstract is a gap to refill:
+        # update_meta replaces it only if a real abstract is found
+        if (d.get("abstract") or "").strip() and not store.is_junk_abstract(d["abstract"]):
             continue
         # editorials, announcements and author indexes have no abstract to find
         if scoring.is_junk(title):
