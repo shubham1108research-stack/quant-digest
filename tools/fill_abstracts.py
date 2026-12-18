@@ -165,7 +165,12 @@ def main():
             d = {}
         # a link or a site notice stored as the abstract is a gap to refill:
         # update_meta replaces it only if a real abstract is found
-        if (d.get("abstract") or "").strip() and not store.is_junk_abstract(d["abstract"]):
+        if (d.get("abstract") or "").strip() and not store.is_junk_abstract(
+                d["abstract"], title or ""):
+            continue
+        # tools/clean_abstracts.py took a wrong abstract off this row; the
+        # sources would hand the same text straight back
+        if d.get("abstract_removed"):
             continue
         # editorials, announcements and author indexes have no abstract to find
         if scoring.is_junk(title):

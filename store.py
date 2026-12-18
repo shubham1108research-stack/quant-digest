@@ -84,13 +84,68 @@ def make_uid(item: dict) -> str:
 # and the text is identical across items, so it also pollutes the embeddings.
 _JUNK_ABSTRACT = re.compile(
     r"^\s*(?:https?:)?//\S+\s*$"                    # a bare link, nothing else
-    r"|you are leaving [^.]{0,60}website and entering a third[- ]party website",
+    r"|you are leaving [^.]{0,60}website and entering a third[- ]party website"
+    # The first page of a Portfolio Management Research article (JPM, JOI,
+    # JWM, ...) scraped in place of an abstract: the contributor list
+    # ("1. Clifford Asness 1. is a co-founder of AQR ...") or the reprint
+    # notice. 219 rows in the December 2026 export, nearly all editorials,
+    # comments and book reviews.
+    r"|(?-i:^\s*1\.\s+[A-Z][\w.'’-]*"           # a capitalised name ...
+    r"(?:\s+(?:[A-Z][\w.'’-]*|de|da|del|di|du|la|le|van|von|der)){1,5}"
+    r"\s+(?:1\.\s+)?(?:is|was)\s)"              # ... "1. is", "is with", "was"
+    r"|to order reprints of this",
     re.I)
 
+# A wrong paper's abstract under the right title. OpenAlex itself stores
+# medical and food-science abstracts on about 3% of the Portfolio Management
+# Research journals' records ("Active Versus Laddered Municipal Bond Portfolio
+# Management" carries one on wine oxidation), and Semantic Scholar and Crossref
+# have nothing to check it against. The test: the abstract shares no word with
+# the title AND uses no finance vocabulary at all. On the 12,015 abstracts of
+# the December 2026 export it caught 131 of the 216 the re-rating flagged as
+# wrong, and 26 others -- correction notices, bios and editor's notes, which
+# are not abstracts either.
+_STOP = frozenset(
+    "the of and in on for to with from by at as is are its into using via over "
+    "under new model models approach analysis study evidence based between "
+    "toward towards".split())
+_FINANCE_WORDS = re.compile(
+    r"\b(?:returns?|portfolios?|investors?|investing|investments?|assets?|"
+    r"markets?|prices?|pricing|stocks?|bonds?|equit(?:y|ies)|interest|yields?|"
+    r"volatility|funds?|financ\w*|trading|traders?|options?|credit|inflation|"
+    r"econom\w*|monetary|firms?|wealth\w*|money|capital|hedg\w*|derivatives?|"
+    r"futures|banks?|banking|securit\w*|valuation|dividends?|earnings|tax\w*|"
+    r"estate|trusts?|clients?|advis[eo]rs?|managers?|allocation|benchmarks?|"
+    r"index\w*|alpha|beta|sharpe|risk)\b", re.I)
 
-def is_junk_abstract(text) -> bool:
-    """True when a stored abstract is a link or a site notice, not an abstract."""
-    return bool(text) and bool(_JUNK_ABSTRACT.search(str(text)[:600]))
+
+def _stems(s) -> set:
+    # the first five letters, so "context" meets "contextual"
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", str(s or "").lower())
+            if w not in _STOP}
+
+
+def is_mismatched_abstract(text, title) -> bool:
+    """True when the abstract shares nothing with the title and is not about
+    finance: another paper's abstract attached to this one."""
+    t = _stems(title)
+    # a short blurb ("This week's selloff points to ...") is too little text
+    # to judge; the misattached abstracts are full-length
+    if len(str(text or "")) < 300 or not t:
+        return False
+    words = re.findall(r"[a-z]{4,}", str(text).lower())
+    seen = {w[:4] for w in words} | {w[:5] for w in words}   # "work" ~ "workplace"
+    return not (t & seen) and not _FINANCE_WORDS.search(str(text))
+
+
+def is_junk_abstract(text, title=None) -> bool:
+    """True when a stored abstract is a link, a site notice, a contributor
+    list -- or, given the title, another paper's abstract."""
+    if not text:
+        return False
+    if _JUNK_ABSTRACT.search(str(text)[:600]):
+        return True
+    return title is not None and is_mismatched_abstract(text, title)
 
 
 def connect():
@@ -125,9 +180,11 @@ def filter_new(con, items: list[dict]) -> list[dict]:
                         f.pop("unverified", None)
                     for k in ("authors", "abstract", "doi", "arxiv_id", "date",
                               "oa_author_ids", "watchlist", "watchlist_author"):
-                        junk = k == "abstract" and is_junk_abstract(f.get(k))
+                        junk = k == "abstract" and is_junk_abstract(
+                            f.get(k), f.get("title") or "")
                         if (not f.get(k) or junk) and it.get(k) and not (
-                                k == "abstract" and is_junk_abstract(it[k])):
+                                k == "abstract" and is_junk_abstract(
+                                    it[k], f.get("title") or "")):
                             f[k] = it[k]
             continue
         row = con.execute("SELECT 1 FROM items WHERE uid=?", (uid,)).fetchone()
@@ -199,9 +256,18 @@ def update_meta(con, uid: str, patch: dict) -> bool:
         m = json.loads(row[0]) if row[0] else {}
     except Exception:                                  # noqa: BLE001
         m = {}
+    # the title lets the abstract check catch another paper's abstract
+    title = (patch or {}).get("title") or m.get("title")
+    if not title:
+        try:
+            title = (con.execute("SELECT title FROM items WHERE uid=?",
+                                 (uid,)).fetchone() or [""])[0]
+        except sqlite3.OperationalError:               # a table without it
+            title = ""
+    title = title or ""
     clean = {k: v for k, v in (patch or {}).items()
              if v not in (None, "", [], {})
-             and not (k == "abstract" and is_junk_abstract(v))}
+             and not (k == "abstract" and is_junk_abstract(v, title))}
     if not clean:
         return False
     m.update(clean)
@@ -212,7 +278,7 @@ def update_meta(con, uid: str, patch: dict) -> bool:
 
 def save(con, items: list[dict]) -> None:
     for it in items:
-        if is_junk_abstract(it.get("abstract")):
+        if is_junk_abstract(it.get("abstract"), it.get("title") or ""):
             it["abstract"] = ""          # store nothing rather than noise
         con.execute(
             "INSERT OR IGNORE INTO items "
