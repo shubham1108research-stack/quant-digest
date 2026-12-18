@@ -87,7 +87,8 @@ def export(out: pathlib.Path, limit: int) -> int:
                    else ", ".join(map(str, m.get("authors") or []))[:200],
         "date": str(m.get("date") or "")[:10], "first_seen": fs[:10],
         "url": m.get("url") or "", "doi": m.get("doi") or "",
-        "has_abstract": bool((m.get("abstract") or "").strip()),
+        "has_abstract": bool((m.get("abstract") or "").strip())
+                        and not store.is_junk_abstract(m.get("abstract")),
     } for fs, uid, title, m in rows[:limit or None]]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({

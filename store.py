@@ -77,6 +77,22 @@ def make_uid(item: dict) -> str:
     return "t:" + h
 
 
+# Text that a collector stored as an "abstract" but is not one. Found in the
+# December 2026 re-rating: Cambridge (JFQA) items whose Crossref abstract is
+# only the link to a first-page image, and Man Group posts whose page served
+# the "you are leaving our website" notice. A model rating those reads noise,
+# and the text is identical across items, so it also pollutes the embeddings.
+_JUNK_ABSTRACT = re.compile(
+    r"^\s*(?:https?:)?//\S+\s*$"                    # a bare link, nothing else
+    r"|you are leaving [^.]{0,60}website and entering a third[- ]party website",
+    re.I)
+
+
+def is_junk_abstract(text) -> bool:
+    """True when a stored abstract is a link or a site notice, not an abstract."""
+    return bool(text) and bool(_JUNK_ABSTRACT.search(str(text)[:600]))
+
+
 def connect():
     con = sqlite3.connect(DB_PATH)
     con.executescript(SCHEMA)         # multiple CREATE TABLE statements
@@ -109,7 +125,9 @@ def filter_new(con, items: list[dict]) -> list[dict]:
                         f.pop("unverified", None)
                     for k in ("authors", "abstract", "doi", "arxiv_id", "date",
                               "oa_author_ids", "watchlist", "watchlist_author"):
-                        if not f.get(k) and it.get(k):
+                        junk = k == "abstract" and is_junk_abstract(f.get(k))
+                        if (not f.get(k) or junk) and it.get(k) and not (
+                                k == "abstract" and is_junk_abstract(it[k])):
                             f[k] = it[k]
             continue
         row = con.execute("SELECT 1 FROM items WHERE uid=?", (uid,)).fetchone()
@@ -182,7 +200,8 @@ def update_meta(con, uid: str, patch: dict) -> bool:
     except Exception:                                  # noqa: BLE001
         m = {}
     clean = {k: v for k, v in (patch or {}).items()
-             if v not in (None, "", [], {})}
+             if v not in (None, "", [], {})
+             and not (k == "abstract" and is_junk_abstract(v))}
     if not clean:
         return False
     m.update(clean)
@@ -193,6 +212,8 @@ def update_meta(con, uid: str, patch: dict) -> bool:
 
 def save(con, items: list[dict]) -> None:
     for it in items:
+        if is_junk_abstract(it.get("abstract")):
+            it["abstract"] = ""          # store nothing rather than noise
         con.execute(
             "INSERT OR IGNORE INTO items "
             "(uid, title, source, section, area, url, meta) "

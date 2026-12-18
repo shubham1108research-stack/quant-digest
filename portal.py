@@ -18,6 +18,7 @@ import scoring
 
 
 def _export(con) -> list[dict]:
+    import store                                        # noqa: PLC0415
     rows = con.execute(
         "SELECT uid, title, source, section, url, meta, first_seen FROM items"
     ).fetchall()
@@ -81,7 +82,9 @@ def _export(con) -> list[dict]:
             "sleeves": m.get("sleeves") or [],
             "desk_fit": m.get("desk_fit"),
             # practitioners aren't LLM-summarised -> fall back to their RSS blurb
-            "summary": m.get("summary") or m.get("why") or (m.get("abstract") or "")[:400],
+            "summary": m.get("summary") or m.get("why") or (
+                "" if store.is_junk_abstract(m.get("abstract"))
+                else (m.get("abstract") or "")[:400]),
         })
     scoring.rank_within_topic(out)
     out.sort(key=lambda x: (x["seen"] or "", x["date"] or ""), reverse=True)

@@ -137,8 +137,17 @@ _JUNK_TITLE = re.compile(
     r"links? (?:roundup|round-up))\b", re.I)
 
 
+# Automated trading-bot logs deposited on Zenodo with DOIs and picked up by the
+# topic sweep ("LAB #870 HARMFUL: VIDEO SCOUT ...", "MODEL ADOPTION #988 ...",
+# "E8 Vector Resonance ..."). 125 such rows by Dec 2026, scored up to 84.
+# Checked against every title in the archive: it matches only that family.
+_JUNK_TITLE_ANY = re.compile(
+    r"^(?:\*\*)?(?:LAB #\d+|MODEL ADOPTION #\d+|New edge proposed:)|\bE8\b", re.I)
+
+
 def is_junk(title: str) -> bool:
-    return bool(_JUNK_TITLE.match((title or "").strip()))
+    t = (title or "").strip()
+    return bool(_JUNK_TITLE.match(t) or _JUNK_TITLE_ANY.search(t))
 
 
 def off_scope(title: str, abstract: str, source: str, doi: str) -> str:
