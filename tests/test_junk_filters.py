@@ -27,6 +27,56 @@ def test_real_titles_are_not_junk():
         assert not scoring.is_junk(t), t
 
 
+def test_contributor_lists_are_not_abstracts():
+    for t in ("1. Clifford Asness 1. is a co-founder of AQR Capital Management in Greenwich, CT.",
+              "1. Marcos López de Prado 1. is a senior managing director at Guggenheim Partners",
+              "1. Deniz Ozenbas 1. is with Feliciano School of Business at Montclair State",
+              "Introduction 1. John C. Bogle <!-- --> 1. To order reprints of this report, please contact"):
+        assert store.is_junk_abstract(t), t
+    for t in ("1. Introduction Part 1 of this analysis, which is available here, examines filters",
+              "1. Introduction This paper is about time-series momentum in futures markets."):
+        assert not store.is_junk_abstract(t), t
+
+
+def test_another_papers_abstract():
+    wine = ("Iron plays a key role in wine oxidation. The reduction potential of the "
+            "Fe(III)/Fe(II) redox couple in wine controls the rate at which oxygen is "
+            "consumed, and was measured here across a panel of red and white wines "
+            "with differing pH, phenolic content and sulfur dioxide additions, under "
+            "controlled storage temperatures over twelve months.")
+    assert store.is_mismatched_abstract(
+        wine, "Active Versus Laddered Municipal Bond Portfolio Management")
+    assert store.is_junk_abstract(
+        wine, "Active Versus Laddered Municipal Bond Portfolio Management")
+    assert not store.is_junk_abstract(wine)            # no title: no judgement
+    # a short title sharing only a stem, and a finance abstract under a short title
+    memory = ("Studies of human memory indicate that features of an event evoke "
+              "memories of prior associated contextual states, which in turn become "
+              "associated with the current event's features. This mechanism allows "
+              "the remote past to influence the present, even as agents gradually "
+              "update their beliefs about the world around them.")
+    assert not store.is_mismatched_abstract(
+        memory, "A Retrieved-Context Theory Of Financial Decisions")
+    assert not store.is_mismatched_abstract(
+        "The author tests two value strategies on the Domini Social Index and finds "
+        "a rebalanced portfolio earns higher returns. " * 3, "Socially Responsible Investing")
+    assert not store.is_mismatched_abstract("Short blurb about wine.", "Bond Ladders")
+
+
+def test_update_meta_rejects_another_papers_abstract():
+    con = sqlite3.connect(":memory:")
+    con.executescript(store.SCHEMA)
+    con.execute("INSERT INTO items (uid, title, meta) VALUES (?,?,?)",
+                ("doi:x", "Active Versus Laddered Municipal Bond Portfolio Management",
+                 json.dumps({"title": "Active Versus Laddered Municipal Bond Portfolio Management"})))
+    wine = ("Iron plays a key role in wine oxidation, and the reduction potential of the "
+            "redox couple in wine controls the rate at which oxygen is consumed across "
+            "a panel of red and white wines with differing pH and phenolic content, "
+            "measured under controlled storage temperatures over twelve months, "
+            "with three replicates per wine.")
+    assert not store.update_meta(con, "doi:x", {"abstract": wine})
+
+
 def test_junk_abstracts():
     assert store.is_junk_abstract(
         "//static.cambridge.org/content/id/urn%3Acambridge.org%3Aid%3Aarticle"

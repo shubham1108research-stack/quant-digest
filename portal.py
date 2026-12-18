@@ -83,7 +83,8 @@ def _export(con) -> list[dict]:
             "desk_fit": m.get("desk_fit"),
             # practitioners aren't LLM-summarised -> fall back to their RSS blurb
             "summary": m.get("summary") or m.get("why") or (
-                "" if store.is_junk_abstract(m.get("abstract"))
+                "" if store.is_junk_abstract(m.get("abstract"),
+                                             m.get("title") or "")
                 else (m.get("abstract") or "")[:400]),
         })
     scoring.rank_within_topic(out)

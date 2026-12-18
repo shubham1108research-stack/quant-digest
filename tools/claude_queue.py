@@ -88,7 +88,8 @@ def export(out: pathlib.Path, limit: int) -> int:
         "date": str(m.get("date") or "")[:10], "first_seen": fs[:10],
         "url": m.get("url") or "", "doi": m.get("doi") or "",
         "has_abstract": bool((m.get("abstract") or "").strip())
-                        and not store.is_junk_abstract(m.get("abstract")),
+                        and not store.is_junk_abstract(m.get("abstract"),
+                                                       title or ""),
     } for fs, uid, title, m in rows[:limit or None]]
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({

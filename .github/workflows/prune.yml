@@ -56,9 +56,39 @@ jobs:
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
         run: python tools/dbsync.py pull
 
+      # Server-side copy inside the private bucket, never an artifact: this
+      # repository is public.
+      - name: Back up state.db in R2
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-maintenance-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes")
+          PY
+
       - name: Prune
         run: |
           python tools/prune.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+
+      # Before the backfill, so a row whose abstract is taken off here is not
+      # refilled with the same text (clean_abstracts marks it). Reversible with
+      # `python tools/clean_abstracts.py --restore`.
+      - name: Remove wrong abstracts
+        run: |
+          python tools/clean_abstracts.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
 
       # BEFORE tagging, not after: the matcher reads title + abstract, so a
       # row whose abstract arrives in this step gets tagged on this run rather
