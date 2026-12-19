@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Clear the scores that were judged from a title alone.
+
+A paper with no usable abstract and no DOI or arXiv id gives a scorer nothing
+but its title (claude_queue.scorable is False), so its score is mostly noise.
+This removes the score fields from every such paper that is still live, so it
+shows as unscored until an abstract is filled in. claude_queue.pending keeps it
+out of the scoring queue until then.
+
+Left alone:
+  - retired papers (already hidden);
+  - classics (source "classic:..."), which are chosen by citations, not score.
+
+Its embedding is dropped too, because embed.py builds the text from the topic
+and summary as well as the title; the next Semantic Index run rebuilds it.
+
+Logs counts only: Actions logs on this public repository are public.
+
+    python tools/unscore_title_only.py [--dry-run]
+"""
+
+import argparse
+import collections
+import datetime as dt
+import json
+import pathlib
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+
+import store                                            # noqa: E402
+from claude_queue import scorable                       # noqa: E402
+from rescore import SCORE_FIELDS, SCORED_CHARS_KEY      # noqa: E402
+
+CLEAR = tuple(SCORE_FIELDS) + ("tags", SCORED_CHARS_KEY)
+
+
+def run(con, dry_run: bool) -> collections.Counter:
+    has_emb = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='embeddings'").fetchone()
+    n = collections.Counter()
+    today = dt.date.today().isoformat()
+    for uid, title, meta in con.execute(
+            "SELECT uid, title, meta FROM items").fetchall():
+        try:
+            m = json.loads(meta or "{}")
+        except ValueError:
+            continue
+        if m.get("rank_score") is None or scorable(uid, title, m, store):
+            continue
+        if m.get("retired"):
+            n["left: retired"] += 1
+            continue
+        if str(m.get("source") or "").startswith("classic:"):
+            n["left: classic"] += 1
+            continue
+        n["cleared"] += 1
+        n["cleared, was scored by " + (m.get("scored_by") or "an older model")] += 1
+        n["cleared, was " + str(m.get("relevance_category") or "?")] += 1
+        if dry_run:
+            continue
+        for k in CLEAR:
+            m.pop(k, None)
+        m["unscored_title_only"] = today
+        con.execute("UPDATE items SET meta=? WHERE uid=?",
+                    (json.dumps(m, default=str), uid))
+        if has_emb:
+            con.execute("DELETE FROM embeddings WHERE uid=?", (uid,))
+    if not dry_run:
+        con.commit()
+    return n
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    con = store.connect()
+    n = run(con, a.dry_run)
+    con.close()
+    for k in sorted(n):
+        print(f"[unscore]   {k}: {n[k]}", flush=True)
+    print("[unscore] dry run: nothing saved" if a.dry_run
+          else f"[unscore] saved: {n['cleared']} scores cleared", flush=True)
+
+
+if __name__ == "__main__":
+    main()

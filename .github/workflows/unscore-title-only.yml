@@ -1,0 +1,90 @@
+name: Clear title-only scores
+
+# Clears the scores of live papers that were judged from a title alone
+# (tools/unscore_title_only.py). Run with dry_run first: it reports counts only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report only; write nothing"
+        type: boolean
+        default: true
+      deploy:
+        description: "Redeploy the portal after a real run"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write            # to start the Semantic Index (embed + deploy) run
+
+concurrency:
+  group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
+  cancel-in-progress: false
+
+jobs:
+  unscore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Fetch state.db
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+
+      # Server-side copy inside the private bucket, never an artifact: this
+      # repository is public.
+      - name: Back up state.db in R2
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-unscore-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes")
+          PY
+
+      - name: Clear title-only scores
+        run: python tools/unscore_title_only.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+
+      - name: Store state.db
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py push
+
+      - name: Redeploy (Semantic Index workflow)
+        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.deploy != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run embed.yml --ref master -R "${{ github.repository }}"
+          echo "dispatched embed.yml"
