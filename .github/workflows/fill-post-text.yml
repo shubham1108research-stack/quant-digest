@@ -1,0 +1,99 @@
+name: Fill post text
+
+# Reads unscored title-only posts' own pages for their summary
+# (tools/fill_post_text.py). Run with dry_run first: it reports counts only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report only; write nothing"
+        type: boolean
+        default: true
+      limit:
+        description: "Read at most this many posts (0 = all)"
+        required: false
+        default: "0"
+      deploy:
+        description: "Redeploy the portal after a real run"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write            # to start the Semantic Index (embed + deploy) run
+
+concurrency:
+  group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+
+      - name: Fetch state.db
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+
+      # Server-side copy inside the private bucket, never an artifact: this
+      # repository is public.
+      - name: Back up state.db in R2
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-fill-post-text-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes")
+          PY
+
+      - name: Read the posts' pages
+        env:
+          LIMIT: ${{ github.event.inputs.limit }}
+        run: |
+          echo "$LIMIT" | grep -Eq '^[0-9]+$' || { echo "bad limit"; exit 1; }
+          python tools/fill_post_text.py --limit "$LIMIT" ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+
+      - name: Store state.db
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py push
+
+      - name: Redeploy (Semantic Index workflow)
+        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.deploy != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run embed.yml --ref master -R "${{ github.repository }}"
+          echo "dispatched embed.yml"
