@@ -60,4 +60,13 @@ assert got["c"]["abstract"] == "keep me" and got["c"]["pdf_url"] == "x" and got[
 con.execute("UPDATE items SET meta=? WHERE uid='c'", (json.dumps(before["c"]),))
 assert run("rescore-x.json")["c"] == before["c"]        # an ordinary rescore still spares Claude's
 assert run("q-x.json")["c"] == before["c"]
+
+# A cleared title-only score is not brought back by a file from that day or
+# before (the daily backstop re-reads 14 days of files); a newer one applies.
+con.execute("UPDATE items SET meta=? WHERE uid='n'",
+            (json.dumps({"unscored_title_only": "2026-12-19"}),))
+assert "rank_score" not in run("q-2026-12-18-02.json")["n"]
+assert "rank_score" not in run("q-2026-12-19-01.json")["n"]
+assert "rank_score" not in run("q-undated.json")["n"]
+assert run("q-2026-12-21-01.json")["n"]["rank_score"] is not None
 print("ok")
