@@ -53,12 +53,29 @@ LEVEL_AXES = ("relevance", "generality", "contribution", "testability", "desk_fi
 MAX_RECORDS = 2000
 
 
+def scorable(uid: str, title: str, m: dict, store) -> bool:
+    """True if the routine can read more than the title: a usable stored
+    abstract, or a DOI / arXiv id it can look the abstract up by."""
+    abstract = (m.get("abstract") or "").strip()
+    if abstract and not store.is_junk_abstract(abstract, title or ""):
+        return True
+    return bool(str(uid).startswith(("doi:", "arxiv:"))
+                or (m.get("doi") or "").strip() or (m.get("arxiv_id") or "").strip())
+
+
 def pending(con) -> list:
     """The unscored, unretired papers, newest first, as (first_seen, uid, title,
     meta). The ONE definition of the queue: export() publishes it (without
     abstracts) and tools/mcp_index.py serves it, abstracts included, to the
-    OAuth-only connector so the routine's get_paper(uid) can read them."""
+    OAuth-only connector so the routine's get_paper(uid) can read them.
+
+    A paper with no usable abstract and no DOI or arXiv id is held back: the
+    routine could only score it from its title (CLAUDE_ROUTINE.md step 4e),
+    and a title-only score is mostly noise. These are nearly all practitioner
+    blog posts. They join the queue by themselves once an abstract is filled
+    in (fill_abstracts, the Macrosynergy mail, a re-crawl)."""
     import scoring
+    import store
     rows = []
     for uid, title, meta, first_seen in con.execute(
             "SELECT uid, title, meta, first_seen FROM items"):
@@ -69,6 +86,8 @@ def pending(con) -> list:
         except ValueError:
             m = {}
         if m.get("retired") or m.get("rank_score") is not None:
+            continue
+        if not scorable(uid, title, m, store):
             continue
         rows.append((str(first_seen or ""), uid, title, m))
     rows.sort(key=lambda r: (r[0], r[1]), reverse=True)     # newest first
