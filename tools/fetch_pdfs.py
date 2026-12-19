@@ -58,7 +58,7 @@ import oa as oa_auth   # noqa: E402
 from progress import Progress  # noqa: E402
 
 OUT = pathlib.Path("pdfs")
-EMAIL = os.environ.get("CONTACT_EMAIL") or "upadhyays1108@gmail.com"
+EMAIL = os.environ.get("CONTACT_EMAIL") or "shubham1108research-stack@users.noreply.github.com"
 CORE_KEY = os.environ.get("CORE_API_KEY")   # optional, free registration
 _ATOM = "{http://www.w3.org/2005/Atom}"
 UA = f"quant-digest/1.0 (research archive; mailto:{EMAIL})"

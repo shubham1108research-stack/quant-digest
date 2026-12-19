@@ -66,13 +66,13 @@ jobs:
 
       - name: Report the graph as it stands
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
         run: python tools/graph.py report
 
       - name: Build citation edges
         if: ${{ github.event.inputs.report_only != 'true' }}
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
         run: python tools/graph.py cites --limit "${{ github.event.inputs.limit }}"
 
       - name: Report again

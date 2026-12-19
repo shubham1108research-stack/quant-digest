@@ -78,7 +78,7 @@ jobs:
           # Not required. Raises the rate limit when present; the batch
           # endpoint answers without it.
           S2_API_KEY: ${{ secrets.S2_API_KEY }}
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
         run: |
           if [ -n "$S2_API_KEY" ]; then echo "using S2_API_KEY"; else echo "unauthenticated (batch endpoint)"; fi
           python tools/s2.py "${{ github.event.inputs.action }}" \

@@ -39,7 +39,7 @@ import canon   # noqa: E402
 import store   # noqa: E402
 import oa as oa_auth   # noqa: E402
 
-MAILTO = "upadhyays1108@gmail.com"
+MAILTO = "shubham1108research-stack@users.noreply.github.com"
 UA = {"User-Agent": f"quant-digest/1.0 (mailto:{MAILTO})"}
 
 

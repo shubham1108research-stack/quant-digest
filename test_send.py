@@ -19,7 +19,7 @@ import sources
 
 def main() -> None:
     sources.MAILTO = os.environ.get("CONTACT_EMAIL") \
-        or os.environ.get("GMAIL_ADDRESS")
+        or "shubham1108research-stack@users.noreply.github.com"
 
     items: list[dict] = []
 

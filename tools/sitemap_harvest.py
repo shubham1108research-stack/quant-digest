@@ -54,7 +54,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 OUT = pathlib.Path("export") / "sitemap_urls.json"
-UA = "quant-digest/1.0 (research aggregator; upadhyays1108@gmail.com)"
+UA = "quant-digest/1.0 (research aggregator; shubham1108research-stack@users.noreply.github.com)"
 RETRIES = 5   # macrosynergy answers on the third attempt; leave headroom
 PAUSE = 1.5
 

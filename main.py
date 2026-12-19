@@ -48,7 +48,7 @@ def log(msg: str) -> None:
 
 def collect(existing: set, con=None) -> list[dict]:
     sources.MAILTO = os.environ.get("CONTACT_EMAIL") \
-        or os.environ.get("GMAIL_ADDRESS")
+        or "shubham1108research-stack@users.noreply.github.com"
     items: list[dict] = []
     steps = [
         ("NEP", sources.nep),

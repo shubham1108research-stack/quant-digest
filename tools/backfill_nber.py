@@ -34,7 +34,7 @@ import oa as oa_auth   # noqa: E402
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    "docs", "nber.json")
 _UA = {"User-Agent": "quant-digest/1.0 (personal research tool)"}
-_MAILTO = os.environ.get("CONTACT_EMAIL") or os.environ.get("GMAIL_ADDRESS")
+_MAILTO = os.environ.get("CONTACT_EMAIL") or "shubham1108research-stack@users.noreply.github.com"
 
 
 def _wp_num(wp) -> int:

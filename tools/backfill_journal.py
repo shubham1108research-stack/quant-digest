@@ -161,7 +161,7 @@ def main():
 
     sources.MAILTO = (sources.MAILTO
                       or __import__("os").environ.get("CONTACT_EMAIL")
-                      or __import__("os").environ.get("GMAIL_ADDRESS") or "")
+                      or "shubham1108research-stack@users.noreply.github.com")
 
     known = _all_journals()
     targets = []

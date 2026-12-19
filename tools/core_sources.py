@@ -63,7 +63,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from progress import Progress                              # noqa: E402
 
 OUT = pathlib.Path("export")
-UA = "quant-digest/1.0 (research aggregator; upadhyays1108@gmail.com)"
+UA = "quant-digest/1.0 (research aggregator; shubham1108research-stack@users.noreply.github.com)"
 
 SIGNALDOC = ("https://raw.githubusercontent.com/OpenSourceAP/CrossSection/"
              "master/SignalDoc.csv")

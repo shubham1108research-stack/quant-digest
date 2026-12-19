@@ -61,7 +61,7 @@ jobs:
 
       - name: Resolve
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
           CORE_API_KEY: ${{ secrets.CORE_API_KEY }}
         run: |
           python tools/fetch_pdfs.py --resolve-only \

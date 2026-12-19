@@ -81,7 +81,7 @@ K = 15                      # neighbours kept per paper
 # than assuming that again -- it held here, it need not hold next time.
 SIM_FLOOR = 0.30
 BLOCK = 512                 # rows per similarity block; 512x11507 float32 = 23 MB
-MAILTO = "upadhyays1108@gmail.com"
+MAILTO = "shubham1108research-stack@users.noreply.github.com"
 UA = {"User-Agent": f"quant-digest/1.0 (mailto:{MAILTO})"}
 
 _REFS_SCHEMA = """

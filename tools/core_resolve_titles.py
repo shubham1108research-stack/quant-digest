@@ -49,7 +49,7 @@ import oa as oa_auth                                          # noqa: E402
 OUT = pathlib.Path("export")
 CAND = OUT / "core_candidates.csv"
 TITLES = OUT / "core_titles.json"
-CROSSREF_UA = "quant-digest/1.0 (mailto:upadhyays1108@gmail.com)"
+CROSSREF_UA = "quant-digest/1.0 (mailto:shubham1108research-stack@users.noreply.github.com)"
 
 
 def log(m):

@@ -54,7 +54,7 @@ jobs:
 
       - name: Backfill NBER Asset Pricing papers + citations
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}   # OpenAlex polite pool
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com   # OpenAlex polite pool
         run: python tools/backfill_nber.py ${{ github.event.inputs.start }}
 
       # nber.json is stored in R2 by the last step ("Store state.db"), which
