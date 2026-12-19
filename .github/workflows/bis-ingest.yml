@@ -1,0 +1,114 @@
+name: Ingest BIS Working Papers
+
+# One-off: the BIS working-paper back catalogue, rated by Claude, into the
+# archive (tools/ingest_bis.py). The ratings file lives on the claude-scores
+# branch; abstracts are read from bis.org here, never from the repository.
+# Run with dry_run first: it fetches the pages and reports what would change.
+
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: "claude_scores/bis-*.json on the claude-scores branch"
+        required: true
+      dry_run:
+        description: "Report only; write nothing"
+        type: boolean
+        default: true
+      deploy:
+        description: "Redeploy the portal after a real run"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write            # to start the Semantic Index (embed + deploy) run
+
+concurrency:
+  group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Get the ratings file
+        env:
+          WANT: ${{ github.event.inputs.file }}
+        run: |
+          echo "$WANT" | grep -Eq '^claude_scores/bis-[A-Za-z0-9._-]+\.json$' || { echo "refusing $WANT"; exit 1; }
+          git fetch -q --depth=50 origin claude-scores
+          git checkout -q FETCH_HEAD -- "$WANT"
+          python - "$WANT" <<'PY'
+          import json, sys, pathlib
+          # claude_queue.validate wants a uid; the url stands in for it here
+          arr = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          for o in arr:
+              o.setdefault("uid", o.get("url"))
+          pathlib.Path("bis-check.json").write_text(json.dumps(arr), encoding="utf-8")
+          PY
+          python tools/claude_queue.py validate bis-check.json
+
+      - name: Fetch state.db
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+
+      # Server-side copy inside the private bucket, never an artifact: this
+      # repository is public.
+      - name: Back up state.db in R2
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-bis-ingest-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes")
+          PY
+
+      - name: Ingest
+        env:
+          FILE: ${{ github.event.inputs.file }}
+        run: python tools/ingest_bis.py "$FILE" ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }} | tee ingest.log
+
+      - name: Store state.db
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py push
+
+      - name: Redeploy (Semantic Index workflow)
+        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.deploy != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run embed.yml --ref master -R "${{ github.repository }}"
+          echo "dispatched embed.yml"
