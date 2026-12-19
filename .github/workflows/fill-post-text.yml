@@ -30,7 +30,7 @@ concurrency:
 
 jobs:
   fill:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # pinned: ubuntu-latest is 26.04, unsupported by playwright 1.60
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
