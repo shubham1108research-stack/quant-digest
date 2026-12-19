@@ -123,6 +123,37 @@ def test_score_with_an_abstract_is_kept():
         assert m["pdf_url"] == "https://www.bis.org/publ/work777.pdf"
 
 
+def test_lower_case_by_belongs_to_the_title():
+    p = ingest_bis.parse_page(PAGE.format(n=982, t="Navigating by r*: safe or hazardous?"))
+    assert p["title"] == "Navigating by r*: safe or hazardous?", p["title"]
+    assert p["authors"] == "Ann Smith, Bob Jones and Carl Wu", p["authors"]
+    many = PAGE.replace("By Ann Smith &#44; Bob Jones and Carl Wu", "4 Authors")
+    p = ingest_bis.parse_page(many.format(n=760, t="Gross capital flows by banks, corporates"))
+    assert p["title"] == "Gross capital flows by banks, corporates" and p["authors"] == ""
+
+
+def test_title_cut_at_by_is_corrected():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        store.DB_PATH = str(pathlib.Path(tmp) / "state.db")
+        con = store.connect()
+        url = "https://www.bis.org/publications/working-paper-905-navigating"
+        TITLES[905] = "Navigating by falling stars"
+        row = {"uid": "t:cut905", "title": "Navigating", "url": url,
+               "source": "BIS Working Papers", "section": 1, "rank_score": 60,
+               "relevance_category": "adjacent", "scored_by": "claude",
+               "abstract": "An abstract already stored, long enough to count here. " * 3,
+               "authors": "falling stars 4 Authors", "date": "2024-03-14",
+               "imported_by": "ingest_bis"}
+        store.save(con, [dict(row, sources=["BIS Working Papers"])])
+        run(tmp, [rating(0, url)])
+        con = sqlite3.connect(store.DB_PATH)
+        t, m = con.execute("SELECT title, meta FROM items").fetchone()
+        m = json.loads(m)
+        assert t == m["title"] == "Navigating by falling stars", t
+        assert m["authors"] == "Ann Smith, Bob Jones and Carl Wu", m["authors"]
+        assert m["rank_score"] == 60                     # a score with an abstract is kept
+
+
 def test_parse_page_rejects_other_pages():
     assert ingest_bis.parse_page("<html>BIS media release</html>") == {}
     assert ingest_bis.wp_number("https://www.bis.org/publ/work1063.pdf") == 1063
