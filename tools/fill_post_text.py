@@ -36,6 +36,53 @@ import store                                            # noqa: E402
 from claude_queue import scorable                       # noqa: E402
 
 MIN_WORDS = 20      # below this it is a teaser, not a summary
+PDF_MAX_BYTES = 25_000_000
+_PDF = re.compile(r"\.pdf($|\?)", re.I)
+_ABS_END = re.compile(r"\b(?:keywords?|key words|jel(?: classification)?(?: codes?)?|"
+                      r"1\.?\s+introduction|i\.\s+introduction|introduction)\s*[:.\n]", re.I)
+
+
+def pdf_summary(text: str) -> str:
+    """The abstract from a PDF's first pages, else its first real paragraph.
+
+    pdftotext keeps line breaks; a blank line separates paragraphs."""
+    text = (text or "").replace("\f", "\n\n")
+    m = re.search(r"(?im)^\s*abstract\s*[:.\-\u2014]?\s*(?:\n|$)|\babstract\s*[:.\u2014]\s*", text)
+    if m:
+        body = text[m.end():]
+        e = _ABS_END.search(body)
+        body = body[:e.start()] if e else body
+        out = re.sub(r"\s+", " ", body).strip()
+        if len(out.split()) >= MIN_WORDS:
+            return out[:1500]
+    for para in re.split(r"\n\s*\n", text):
+        para = re.sub(r"\s+", " ", para).strip()
+        if len(para.split()) >= 40 and not firms._is_boilerplate(para):
+            return para[:1500]
+    return ""
+
+
+def read_pdf(url: str) -> str:
+    """First two pages of a PDF as text, through poppler's pdftotext."""
+    import subprocess
+    import tempfile
+    import requests
+    r = requests.get(url, headers={"User-Agent": firms._UA}, timeout=60, stream=True)
+    if r.status_code != 200:
+        return ""
+    data = b""
+    for chunk in r.iter_content(1 << 16):
+        data += chunk
+        if len(data) > PDF_MAX_BYTES:
+            return ""
+    if not data.startswith(b"%PDF"):
+        return ""
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as f:
+        f.write(data)
+        f.flush()
+        out = subprocess.run(["pdftotext", "-f", "1", "-l", "2", "-enc", "UTF-8", f.name, "-"],
+                             capture_output=True, timeout=60)
+    return out.stdout.decode("utf-8", "replace")
 
 
 def candidates(con) -> list:
@@ -79,10 +126,14 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--delay", type=float, default=1.0)
+    ap.add_argument("--pdf-only", action="store_true",
+                    help="only the posts whose link is a PDF")
     a = ap.parse_args()
 
     con = store.connect()
     todo = candidates(con)
+    if a.pdf_only:
+        todo = [t for t in todo if _PDF.search(t[2]["url"])]
     if a.limit:
         todo = todo[:a.limit]
     has_emb = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
@@ -112,21 +163,26 @@ def main():
         for i, (uid, title, m) in enumerate(todo):
             url = m["url"]
             src = _source(m)
-            if re.search(r"\.pdf($|\?)", url, re.I):
-                why = "pdf link"
-            elif not allowed(url):
+            is_pdf = bool(_PDF.search(url))
+            if not allowed(url):
                 why = "robots.txt disallows"
             else:
                 it = {"url": url}
-                firms._enrich(browser, it, quiet)
-                text = (it.get("abstract") or "").strip()
+                if is_pdf:
+                    try:
+                        text = pdf_summary(read_pdf(url))
+                    except Exception:                   # noqa: BLE001
+                        text = ""
+                else:
+                    firms._enrich(browser, it, quiet)
+                    text = (it.get("abstract") or "").strip()
                 why = usable(text, title)
                 time.sleep(a.delay)
                 if not why:
                     why = "filled"
                     if not a.dry_run:
                         m["abstract"] = text
-                        m["abstract_from"] = "page"
+                        m["abstract_from"] = "pdf" if is_pdf else "page"
                         if not m.get("date") and it.get("date"):
                             m["date"] = it["date"]
                         if not m.get("authors") and it.get("authors"):
@@ -135,10 +191,12 @@ def main():
                                     (json.dumps(m, default=str), uid))
                         if has_emb:
                             con.execute("DELETE FROM embeddings WHERE uid=?", (uid,))
+            if is_pdf:
+                why = "pdf: " + why
             n[why] += 1
             per_src[src][why] += 1
             if (i + 1) % 100 == 0:
-                print(f"[posts] {i + 1}/{len(todo)} read, {n['filled']} filled", flush=True)
+                print(f"[posts] {i + 1}/{len(todo)} read, {n['filled'] + n['pdf: filled']} filled", flush=True)
                 if not a.dry_run:
                     con.commit()
         browser.close()
@@ -149,9 +207,9 @@ def main():
     for k, v in n.most_common():
         print(f"[posts]   {k}: {v}", flush=True)
     for src, c in sorted(per_src.items(), key=lambda kv: -sum(kv[1].values())):
-        print(f"[posts]   {src}: {sum(c.values())} posts, {c['filled']} filled", flush=True)
+        print(f"[posts]   {src}: {sum(c.values())} posts, {c['filled'] + c['pdf: filled']} filled", flush=True)
     print("[posts] dry run: nothing saved" if a.dry_run
-          else f"[posts] saved: {n['filled']} posts given text", flush=True)
+          else f"[posts] saved: {n['filled'] + n['pdf: filled']} posts given text", flush=True)
 
 
 if __name__ == "__main__":

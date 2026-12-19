@@ -42,7 +42,18 @@ def test_usable():
     assert fill_post_text.usable(legal, "x") == "legal notice instead of text"
 
 
+def test_pdf_summary():
+    page = ("Momentum Everywhere\nA. Author\n\nAbstract\n" + TEXT + "\n" + TEXT +
+            "\n\nKeywords: momentum, futures\n\n1 Introduction\nBody text follows here.")
+    got = fill_post_text.pdf_summary(page)
+    assert got.startswith("We study") and "Keywords" not in got and "Body text" not in got, got
+    para = ("Title\n\n" + " ".join([TEXT] * 2) + "\n\nMore.")
+    assert fill_post_text.pdf_summary(para).startswith("We study")
+    assert fill_post_text.pdf_summary("Short.\n\nAlso short.") == ""
+
+
 if __name__ == "__main__":
     test_candidates()
     test_usable()
+    test_pdf_summary()
     print("ok")
