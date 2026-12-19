@@ -809,7 +809,7 @@ function deInvert(idx) {
 }
 
 async function openalex(q, env) {
-  const mail = env.CONTACT_EMAIL || env.GMAIL_ADDRESS || "";
+  const mail = env.CONTACT_EMAIL || "shubham1108research-stack@users.noreply.github.com";
   // Field-restricted, and not as a nicety. Unfiltered, "does time-series
   // momentum decay after publication" returns the Adam optimiser paper and
   // recoil-ion momentum spectroscopy -- the word "momentum" belongs to physics

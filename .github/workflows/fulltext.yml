@@ -107,7 +107,7 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
           GROBID_URL: http://localhost:8070
         run: python tools/fulltext.py --limit ${{ github.event.inputs.limit || 200 }}
 

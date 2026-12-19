@@ -47,7 +47,7 @@ jobs:
         run: python tools/dbsync.py pull
       - name: Repair classic metadata
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
         run: python tools/ingest_classics.py --repair --limit ${{ github.event.inputs.limit || 0 }}
       # always: a run killed at its timeout must still store what it wrote.
       # dbsync refuses to push anything that fails a health check, because an

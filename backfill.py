@@ -37,7 +37,7 @@ _UA = {"User-Agent": "quant-digest/1.0 (personal research tool)"}
 _OVERALL_N = 250             # most-cited finance papers overall (aggregated)
 _PER_JOURNAL_N = 50          # most-cited papers kept per journal
 _CR = "https://api.crossref.org"
-_MAILTO = os.environ.get("CONTACT_EMAIL") or os.environ.get("GMAIL_ADDRESS")
+_MAILTO = os.environ.get("CONTACT_EMAIL") or "shubham1108research-stack@users.noreply.github.com"
 
 # every journal the digest tracks, top-tier first
 _JOURNALS = {**config.JOURNALS_T1, **config.JOURNALS_T2, **config.PMR_JOURNALS}

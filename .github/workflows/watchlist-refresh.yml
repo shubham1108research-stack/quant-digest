@@ -45,7 +45,7 @@ jobs:
 
       - name: Rebuild watchlist roster
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}   # OpenAlex polite pool
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com   # OpenAlex polite pool
         run: python tools/gen_watchlist.py
 
       - name: Commit refreshed roster

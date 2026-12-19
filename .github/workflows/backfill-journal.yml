@@ -70,7 +70,7 @@ jobs:
       # they have none -- but it is how they ask to be identified.
       - name: Collect
         env:
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
         run: |
           case "${{ github.event.inputs.target }}" in
             all-pmr) SEL="--all-pmr" ;;

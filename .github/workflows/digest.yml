@@ -117,7 +117,7 @@ jobs:
           FEED_IMAP_USER: ${{ secrets.FEED_IMAP_USER }}
           FEED_IMAP_PASS: ${{ secrets.FEED_IMAP_PASS }}
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
         run: python tools/weekly_digest.py
 

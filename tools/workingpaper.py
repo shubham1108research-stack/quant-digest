@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import store  # noqa: E402
 import oa as oa_auth   # noqa: E402
 
-MAILTO = "upadhyays1108@gmail.com"
+MAILTO = "shubham1108research-stack@users.noreply.github.com"
 UA = {"User-Agent": f"quant-digest/1.0 (mailto:{MAILTO})"}
 NBER_SEARCH = ("https://www.nber.org/api/v1/working_page_listing/contentType/"
                "working_paper/_/_/search")

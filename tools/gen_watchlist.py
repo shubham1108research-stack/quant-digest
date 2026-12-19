@@ -40,7 +40,7 @@ OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 CLASSICS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "docs", "classics.json")
 _UA = {"User-Agent": "quant-digest/1.0 (personal research tool)"}
-_MAILTO = os.environ.get("CONTACT_EMAIL") or os.environ.get("GMAIL_ADDRESS")
+_MAILTO = os.environ.get("CONTACT_EMAIL") or "shubham1108research-stack@users.noreply.github.com"
 _ECON = {"economics", "finance", "financial economics", "econometrics",
          "monetary economics", "actuarial science", "mathematical economics"}
 

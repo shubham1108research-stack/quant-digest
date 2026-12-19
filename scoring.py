@@ -72,7 +72,7 @@ def _openalex_cites(items: list[dict], log=print) -> None:
             if it.get("doi") and (it.get("cites") is None or it.get("author_h") is None)]
     if not need:
         return
-    mail = os.environ.get("CONTACT_EMAIL") or os.environ.get("GMAIL_ADDRESS")
+    mail = os.environ.get("CONTACT_EMAIL") or "shubham1108research-stack@users.noreply.github.com"
     by_doi = {it["doi"].lower(): it for it in need}
     dois = list(by_doi)
     filled = 0

@@ -107,7 +107,7 @@ jobs:
         env:
           # Optional. Raises the ceiling; the drip is sized for life without it.
           S2_API_KEY: ${{ secrets.S2_API_KEY }}
-          CONTACT_EMAIL: ${{ secrets.GMAIL_ADDRESS }}
+          CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
         run: |
           ACTION="${{ github.event.inputs.action }}"
           BUDGET="${{ github.event.inputs.max_requests }}"
