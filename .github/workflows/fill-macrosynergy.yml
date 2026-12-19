@@ -1,0 +1,97 @@
+name: Fill Macrosynergy text
+
+# Fills Macrosynergy posts already in the archive that have no text, from
+# standfirsts read on a residential machine (tools/fill_macrosynergy.py). The
+# batch arrives gzip+base64 in the `payload` input; the tool reads it from the
+# event file, so it is never echoed into the public log. Run with dry_run first.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report only; write nothing"
+        type: boolean
+        default: true
+      payload:
+        description: "gzip+base64 JSON batch (at most ~60 KB)"
+        required: true
+      deploy:
+        description: "Redeploy the portal after a real run"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write            # to start the Semantic Index (embed + deploy) run
+
+concurrency:
+  group: state-db
+  queue: max   # wait in line; the default cancels whoever was waiting
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    runs-on: ubuntu-24.04   # pinned: ubuntu-latest is 26.04, unsupported by playwright 1.60
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Fetch state.db
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+
+      # Server-side copy inside the private bucket, never an artifact: this
+      # repository is public.
+      - name: Back up state.db in R2
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-fill-macrosynergy-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes")
+          PY
+
+      - name: Fill the posts
+        # read from the event file by the tool: an env: block is printed in
+        # the public log, the event file is not
+        run: python tools/fill_macrosynergy.py --from-event ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+
+      - name: Store state.db
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py push
+
+      - name: Redeploy (Semantic Index workflow)
+        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.deploy != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run embed.yml --ref master -R "${{ github.repository }}"
+          echo "dispatched embed.yml"
