@@ -80,7 +80,9 @@ def parse_page(raw):
         return {}
     head = t[:m.start()].split("Home Research & publications ")[-1]
     head = re.sub(r"\s*PDF \(\d+ Pages?\)\s*$", "", head).strip()
-    am = re.search(r"^(.*?)\s+[Bb]y\s+(.+)$", head)
+    # bis.org writes the byline as "By"; a lower-case "by" belongs to the
+    # title ("Navigating by r*", "Gross capital flows by banks ...")
+    am = re.search(r"^(.*)\s+By\s+(.+)$", head)
     title, authors = (am.group(1), am.group(2)) if am and len(am.group(2)) < 300 else (head, "")
     title = re.sub(r"\s*\d+ Authors?$", "", title).strip()
     authors = re.sub(r"\s+,", ",", re.sub(r"^\d+ Authors?$", "", authors)).strip()
@@ -211,6 +213,14 @@ def main():
                      if v and not it.get(k)}
             if slug:
                 patch["title"] = title
+            # a row this tool added under a title cut short at a lower-case
+            # "by" (fixed in parse_page): take the page's title and byline
+            row_title = con.execute("SELECT title FROM items WHERE uid=?", (uid,)).fetchone()[0]
+            fix = (not slug and it.get("imported_by") == "ingest_bis"
+                   and got.get("title") and got["title"] != row_title)
+            if fix:
+                patch["title"] = title = got["title"]
+                why["archived: wrong title corrected"] += 1
             rescore = it.get("rank_score") is None or title_only
             if rescore:
                 llm._apply_score(it, s)
@@ -222,6 +232,13 @@ def main():
             why["archived: score " + ("replaced" if rescore else "kept")] += 1
             if a.dry_run or not patch:
                 continue
+            if fix:
+                # update_meta ignores empty values, so set the byline outright
+                it2 = json.loads(con.execute("SELECT meta FROM items WHERE uid=?",
+                                             (uid,)).fetchone()[0] or "{}")
+                it2["authors"] = got.get("authors") or ""
+                con.execute("UPDATE items SET meta=? WHERE uid=?",
+                            (json.dumps(it2, default=str), uid))
             store.update_meta(con, uid, patch)
             m = json.loads(con.execute("SELECT meta FROM items WHERE uid=?",
                                        (uid,)).fetchone()[0])
@@ -232,7 +249,7 @@ def main():
                 m.pop("retired_on", None)
                 why["archived: brought back from retirement"] += 1
             con.execute("UPDATE items SET meta=? WHERE uid=?", (json.dumps(m, default=str), uid))
-            if slug:
+            if slug or fix:
                 con.execute("UPDATE items SET title=? WHERE uid=?", (title, uid))
             if has_emb and ("title" in patch or "abstract" in patch or rescore):
                 # embed.py builds its text from title + topic + abstract
