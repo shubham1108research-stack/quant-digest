@@ -14,6 +14,10 @@ on:
         description: "Read at most this many posts (0 = all)"
         required: false
         default: "0"
+      pdf_only:
+        description: "Only posts whose link is a PDF"
+        type: boolean
+        default: false
       deploy:
         description: "Redeploy the portal after a real run"
         type: boolean
@@ -42,6 +46,7 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
+      - run: sudo apt-get install -y -q poppler-utils   # pdftotext, for PDF posts
 
       - name: Fetch state.db
         env:
@@ -79,7 +84,7 @@ jobs:
           LIMIT: ${{ github.event.inputs.limit }}
         run: |
           echo "$LIMIT" | grep -Eq '^[0-9]+$' || { echo "bad limit"; exit 1; }
-          python tools/fill_post_text.py --limit "$LIMIT" ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+          python tools/fill_post_text.py --limit "$LIMIT" ${{ github.event.inputs.pdf_only == 'true' && '--pdf-only' || '' }} ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
 
       - name: Store state.db
         if: ${{ github.event.inputs.dry_run != 'true' }}
