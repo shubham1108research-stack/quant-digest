@@ -27,6 +27,7 @@ import argparse
 import collections
 import json
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -93,6 +94,8 @@ def import_scores(con, path) -> int:
     """
     rescore = pathlib.Path(path).name.startswith("rescore-")
     own = pathlib.Path(path).name.startswith("rescore-claude-")
+    dm = re.search(r"\d{4}-\d{2}-\d{2}", pathlib.Path(path).name)
+    file_day = dm.group(0) if dm else ""
     raw = pathlib.Path(path).read_text(encoding="utf-8")
     arr = json.loads(raw)
     uid_of = {int(o["i"]): o["uid"] for o in arr}
@@ -107,6 +110,13 @@ def import_scores(con, path) -> int:
             why["uid not in state.db"] += 1
             continue
         it = json.loads(row[0] or "{}")
+        cleared = it.get("unscored_title_only")
+        if cleared and (not file_day or file_day <= str(cleared)):
+            # tools/unscore_title_only.py cleared a title-only score here; a
+            # file from that day or before holds the same stale score, and the
+            # daily backstop re-reads 14 days of files
+            why["title-only score cleared -- left alone"] += 1
+            continue
         if own and (it.get("rank_score") is None or it.get("scored_by") != "claude"):
             why["not Claude-scored -- left alone"] += 1
             continue
