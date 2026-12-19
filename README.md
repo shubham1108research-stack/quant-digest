@@ -3,7 +3,7 @@
 Self-hosted weekly aggregator. Collects from RePEc NEP (12 reports), NBER,
 arXiv (9 q-fin categories), Crossref (18 journals), OpenAlex (SSRN probe),
 Semantic Scholar, and Quantocracy; dedupes in SQLite; emails one HTML digest
-grouped by section and source; commits a permanent archive to `reports/`.
+grouped by section and source. The digest HTML is not kept in the repo.
 
 This version has NO LLM layer: no API key, no cost, but also no triage — the
 email is the full deduped feed (~100-150 items/week), and asset-manager
@@ -15,7 +15,7 @@ with the LLM layer. Quantocracy carries part of the practitioner voice.
 
 GitHub Actions (Wed 08:00 IST) -> collectors (sources.py) -> dedup (store.py,
 state.db: DOI -> arXiv id -> normalized-title hash) -> HTML email (emailer.py)
--> commit state.db + reports/ back to the repo.
+-> state.db and the portal's lists stored in R2 (tools/dbsync.py).
 
 ## Setup
 
@@ -43,7 +43,8 @@ state.db: DOI -> arXiv id -> normalized-title hash) -> HTML email (emailer.py)
   eLibrary email alert running in parallel for the leading edge.
 - Google Scholar is deliberately excluded: no API, blocks automation, adds
   nothing beyond the DOI aggregators.
-- `reports/` accumulates every digest as HTML — a searchable archive.
+- `reports/`, `docs/data.json`, `docs/archive.json` and `docs/nber.json` are
+  gitignored: the repo is public, and the deploy rebuilds or downloads them.
 - Re-adding the LLM layer later (triage, highlight summaries, firm pages via
   the Anthropic web_search tool) is a self-contained change: one llm.py
   module, two calls in main.py, one secret, one line in the workflow.

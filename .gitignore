@@ -158,3 +158,12 @@ docs/weekly.json
 
 # parts of the archive, written by portal.build (archive_files.py)
 docs/archive-*-*.json
+
+# Old digest emails and the August copies of the portal's data files used to
+# be committed here, in a public repo. The digest emails are no longer kept;
+# data.json and archive.json are rebuilt from state.db on every deploy, and
+# nber.json comes down from R2 (tools/dbsync.py). Keep them out of git.
+reports/
+docs/archive.json
+docs/data.json
+docs/nber.json
