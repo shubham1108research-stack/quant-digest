@@ -98,3 +98,11 @@ jobs:
           FEED_IMAP_PASS: ${{ secrets.FEED_IMAP_PASS }}
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
         run: python tools/weekly_digest.py --dry-run --all
+
+      # TEMPORARY: dry run of the FEN backfill (removed before merge)
+      - name: FEN backfill (dry run)
+        env:
+          FEED_IMAP_HOST: ${{ secrets.FEED_IMAP_HOST }}
+          FEED_IMAP_USER: ${{ secrets.FEED_IMAP_USER }}
+          FEED_IMAP_PASS: ${{ secrets.FEED_IMAP_PASS }}
+        run: python tools/backfill_fen.py --dry-run
