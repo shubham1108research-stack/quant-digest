@@ -2,34 +2,31 @@
    scroll container, kept in the DOM, so switching tabs keeps your place. The
    paper view slides in over the tabs and swipes back. Same tokens as the
    desktop portal. */
-@font-face{font-family:Newsreader;font-style:normal;font-weight:400;font-display:swap;src:url(/fonts/newsreader-400.woff2) format('woff2');}
-@font-face{font-family:Newsreader;font-style:normal;font-weight:600;font-display:swap;src:url(/fonts/newsreader-600.woff2) format('woff2');}
-@font-face{font-family:Newsreader;font-style:italic;font-weight:400;font-display:swap;src:url(/fonts/newsreader-400-italic.woff2) format('woff2');}
 
 :root{
-  --bg:#F6F8F7; --panel:#FFFFFF; --ink:#171C1A; --muted:#5E6B66; --faint:#8A968F;
-  --line:#E4E8E5; --hair:#EDF0EE; --accent:#0C5C4A; --accent-tint:rgba(12,92,74,.14);
-  --strong:#1F7A3D; --medium:#9A6B00; --low:#8A8F87; --scrim:rgba(23,28,26,.45);
-  --warn-bg:#FFF4D6; --warn-ink:#6B4A00;
-  --serif:Newsreader,ui-serif,Georgia,'Iowan Old Style',Palatino,serif;
-  --sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
+  --bg:#EEF2F3; --panel:#FFFFFF; --ink:#16262C; --muted:#52646B; --faint:#86969C;
+  --line:#D9E1E4; --hair:#E7EDEF; --accent:#0E7C74; --accent-tint:rgba(14,124,116,.13);
+  --strong:#0E7C74; --medium:#B07A1E; --low:#8B989D; --scrim:rgba(22,38,44,.45);
+  --warn-bg:#FFF4D6; --warn-ink:#6B4A00; --btn:#0E6F68; --btnfg:#FFFFFF;
+  --serif:'Inter','Segoe UI Variable Text','Segoe UI',ui-sans-serif,-apple-system,BlinkMacSystemFont,Roboto,system-ui,sans-serif;
+  --sans:'Inter','Segoe UI Variable Text','Segoe UI',ui-sans-serif,-apple-system,BlinkMacSystemFont,Roboto,system-ui,sans-serif;
   --top:calc(52px + env(safe-area-inset-top));
   --tabh:calc(58px + env(safe-area-inset-bottom));
   color-scheme:light;
 }
 :root[data-theme="dark"]{
-  --bg:#121614; --panel:#181D1B; --ink:#E8ECEA; --muted:#A3AFA9; --faint:#7C8882;
-  --line:#2A312E; --hair:#222926; --accent:#5FB89F; --accent-tint:rgba(95,184,159,.16);
-  --strong:#5CB874; --medium:#D9A441; --low:#8A8F87; --scrim:rgba(0,0,0,.6);
-  --warn-bg:#3A2F12; --warn-ink:#F2D58A;
+  --bg:#0D1417; --panel:#121C20; --ink:#E1EAEC; --muted:#92A4A9; --faint:#6A7C82;
+  --line:#213036; --hair:#192529; --accent:#3BBFB0; --accent-tint:rgba(59,191,176,.16);
+  --strong:#3BBFB0; --medium:#D2A650; --low:#7C8B90; --scrim:rgba(0,0,0,.6);
+  --warn-bg:#3A2F12; --warn-ink:#F2D58A; --btn:#2FA597; --btnfg:#0D1417;
   color-scheme:dark;
 }
 @media (prefers-color-scheme:dark){
   :root:not([data-theme="light"]){
-    --bg:#121614; --panel:#181D1B; --ink:#E8ECEA; --muted:#A3AFA9; --faint:#7C8882;
-    --line:#2A312E; --hair:#222926; --accent:#5FB89F; --accent-tint:rgba(95,184,159,.16);
-    --strong:#5CB874; --medium:#D9A441; --low:#8A8F87; --scrim:rgba(0,0,0,.6);
-    --warn-bg:#3A2F12; --warn-ink:#F2D58A;
+    --bg:#0D1417; --panel:#121C20; --ink:#E1EAEC; --muted:#92A4A9; --faint:#6A7C82;
+  --line:#213036; --hair:#192529; --accent:#3BBFB0; --accent-tint:rgba(59,191,176,.16);
+  --strong:#3BBFB0; --medium:#D2A650; --low:#7C8B90; --scrim:rgba(0,0,0,.6);
+  --warn-bg:#3A2F12; --warn-ink:#F2D58A; --btn:#2FA597; --btnfg:#0D1417;
     color-scheme:dark;
   }
 }
@@ -57,7 +54,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .banner{position:fixed;left:0;right:0;top:var(--top);z-index:7;display:flex;align-items:center;gap:10px;
   padding:10px 16px;background:var(--warn-bg);color:var(--warn-ink);font-family:var(--sans);font-size:13px;line-height:1.4}
 .banner span{flex:1}
-.banner button{flex:none;min-height:36px;font-weight:700;color:var(--bg);background:var(--ink);border:0;border-radius:8px;padding:0 14px}
+.banner button{flex:none;min-height:36px;font-weight:700;color:var(--btnfg);background:var(--btn);border:0;border-radius:8px;padding:0 14px}
 .banner:not([hidden]) + .panes .pane{padding-top:46px}
 
 /* panes */
@@ -82,7 +79,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .seg::-webkit-scrollbar{display:none}
 .seg button{flex:none;min-height:36px;font-family:var(--sans);font-size:12.5px;font-weight:650;color:var(--muted);
   background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:0 14px;cursor:pointer}
-.seg button.on{color:var(--bg);background:var(--ink);border-color:var(--ink)}
+.seg button.on{color:var(--btnfg);background:var(--btn);border-color:var(--btn)}
 
 .picker{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--line);
   font-family:var(--sans);font-size:12px;color:var(--muted)}
@@ -139,7 +136,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;font-family:var(--sans);font-size:14px;
   font-weight:650;border-radius:10px;padding:0 16px;cursor:pointer;color:var(--accent);background:var(--panel);
   border:1px solid var(--line);text-align:center}
-.btn.primary{color:var(--bg);background:var(--ink);border-color:var(--ink)}
+.btn.primary{color:var(--btnfg);background:var(--btn);border-color:var(--btn)}
 .btn.small{min-height:36px;font-size:12.5px;padding:0 12px;border-radius:8px}
 .btn.danger{color:#B3261E}
 .btn[disabled]{opacity:.55}
@@ -216,7 +213,7 @@ details.card summary::-webkit-details-marker{display:none}
 /* status of the last Run in background: stays put, unlike a toast */
 .bgstat{font-family:var(--sans);font-size:13.5px;line-height:1.45;margin:10px 0 4px;padding:10px 12px;border-radius:10px;
   border:1px solid var(--line);background:var(--panel)}
-.bgstat.ok{border-color:#2e7d4f;color:#2e7d4f}
+.bgstat.ok{border-color:var(--strong);color:var(--strong)}
 .bgstat.warn{border-color:#b7791f;color:#8a5a12}
 .bgstat.err,.note.bad{border:1px solid #c0392b;color:#c0392b;border-radius:10px;padding:10px 12px}
 /* toast: at the TOP, so the phone's keyboard can never cover it */
