@@ -7,8 +7,8 @@
   "scope": "/m/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#F6F8F7",
-  "theme_color": "#F6F8F7",
+  "background_color": "#EEF2F3",
+  "theme_color": "#EEF2F3",
   "shortcuts": [
     { "name": "Search", "url": "/m/#/search" },
     { "name": "Ask", "url": "/m/#/ask" },
