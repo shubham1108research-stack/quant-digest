@@ -1,0 +1,81 @@
+name: Backfill FEN mailbox
+
+# One pass over every SSRN eJournal mailing in the FEN label. The daily run
+# reads only the newest 60 messages from the last couple of weeks, so the
+# back catalogue was never ingested. Papers land unscored; the normal scoring
+# loop picks them up. The mailbox is opened read-only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Count what is there and write nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: state-db
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+
+      - name: Fetch state.db
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py pull
+
+      # Server-side copy inside the private bucket, never an artifact: this
+      # repository is public.
+      - name: Back up state.db in R2
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          python - <<'PY'
+          import os, boto3
+          b = os.environ["R2_BUCKET"]
+          cli = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+                             aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                             aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"], region_name="auto")
+          key = "backups/state.db.pre-fen-backfill-${{ github.run_id }}"
+          cli.upload_file("state.db", b, key)
+          size = cli.head_object(Bucket=b, Key=key)["ContentLength"]
+          assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
+          print(f"[backup] {key} {size} bytes")
+          PY
+
+      - name: Walk the FEN label
+        env:
+          FEED_IMAP_HOST: ${{ secrets.FEED_IMAP_HOST }}
+          FEED_IMAP_USER: ${{ secrets.FEED_IMAP_USER }}
+          FEED_IMAP_PASS: ${{ secrets.FEED_IMAP_PASS }}
+        run: |
+          python tools/backfill_fen.py \
+            ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+
+      - name: Store state.db
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: python tools/dbsync.py push
