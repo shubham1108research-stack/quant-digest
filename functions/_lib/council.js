@@ -19,7 +19,8 @@ const MAX_TOTAL = 160000;       // the whole note
 const str = (v, n) => String(v == null ? "" : v).slice(0, n);
 // What a queued request asks for. council = five subagents (/council); the
 // rest are one agent answering from the archive (see council-queue.md).
-export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement"];
+// cvreview = a senior quant researcher reviews a CV (.claude/commands/cv-review.md).
+export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview"];
 const modeOf = (m) => (MODES.includes(String(m || "")) ? String(m) : "council");
 
 export function cleanNote(a) {
@@ -40,6 +41,11 @@ export function cleanNote(a) {
   const cited_uids = (Array.isArray(a.cited_uids) ? a.cited_uids : [])
     .map((u) => str(u, 200).trim()).filter(Boolean).slice(0, 150);
   const note = { question, thread_id, mode, specialists, verdict, cited_uids };
+  if (mode === "cvreview") {
+    // The overall score out of 100, shown beside the review in the list.
+    const sc = Math.round(Number(a.score));
+    if (isFinite(sc) && sc >= 0 && sc <= 100) note.score = sc;
+  }
   if (JSON.stringify(note).length > MAX_TOTAL) {
     throw new Error(`the note is over ${MAX_TOTAL / 1000} KB; shorten the answers`);
   }
@@ -58,11 +64,14 @@ export async function saveCouncil(env, a) {
   // KV has no transactions; two saves in the same second can drop one index
   // entry. The note itself is still stored and readable by id.
   const idx = await readIndex(env);
-  idx.unshift({ id, at, question: note.question.slice(0, 200), thread_id: note.thread_id, mode: note.mode });
+  const entry = { id, at, question: note.question.slice(0, 200), thread_id: note.thread_id, mode: note.mode };
+  if (note.score != null) entry.score = note.score;
+  idx.unshift(entry);
   await env.SAVED_PAPERS.put(IDX, JSON.stringify(idx.slice(0, MAX_INDEX)));
   const rid = str(a && a.request_id, 40);
   if (rid) await finishRequest(env, rid, id);
-  return { saved: true, id, at, note: "Saved. It shows in the site's Council tab" +
+  return { saved: true, id, at, note: note.mode === "cvreview" ? "Saved. It shows on the site's CV review tab."
+    : "Saved. It shows in the site's Council tab" +
     (note.thread_id ? " under that conversation." : ", under Saved councils.") };
 }
 
@@ -99,7 +108,9 @@ async function readList(env, key) {
 const writeList = (env, key, v) => env.SAVED_PAPERS.put(key, JSON.stringify(v));
 
 export async function enqueue(env, a) {
-  const question = str(a.question, 1000).trim();
+  const mode = modeOf(a.mode);
+  const cv = mode === "cvreview" ? cleanCv(a) : null;
+  const question = cv ? cv.question : str(a.question, 1000).trim();
   if (!question) throw new Error("question is required");
   const t = str(a.thread_id, 64).trim();
   const q = await readList(env, QUEUE);
@@ -107,10 +118,44 @@ export async function enqueue(env, a) {
     throw new Error(`${MAX_PENDING} questions are already waiting; let the routine catch up`);
   }
   const r = { id: "q" + Date.now().toString(36) + crypto.randomUUID().slice(0, 4), at: new Date().toISOString(),
-    question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", mode: modeOf(a.mode), status: "queued" };
+    question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", mode, status: "queued" };
+  if (cv) {
+    r.perspective = cv.perspective; r.target_role = cv.target_role;
+    // The CV text itself sits under its own key, never in the queue list
+    // (which the site lists in full), and expires on its own.
+    await env.SAVED_PAPERS.put(CV_KEY(r.id), cv.text, { expirationTtl: CV_TTL_S });
+  }
   q.push(r);
+  // a request that falls off the end of the list takes its CV with it
+  for (const old of q.slice(0, Math.max(0, q.length - 100))) {
+    if (old.mode === "cvreview") await env.SAVED_PAPERS.delete(CV_KEY(old.id));
+  }
   await writeList(env, QUEUE, q.slice(-100));
   return r;
+}
+
+// ---- CV review --------------------------------------------------------------
+// A CV is personal data. The page extracts its text in the browser (pdf.js, as
+// for an uploaded paper) and sends only the text; the file is never uploaded.
+// The text is kept in this private KV store only until the routine has written
+// the review: finishRequest and dropRequest delete it, and it expires after
+// CV_TTL_S in any case. It is never written to the repo (which is public), to
+// R2 or to a log; nothing here prints it.
+const CV_KEY = (rid) => `cv:doc:${rid}`;
+const CV_TTL_S = 14 * 24 * 3600;
+const CV_MIN = 200, CV_MAX = 40000;
+export const CV_PERSPECTIVES = ["own", "candidate"];
+
+export function cleanCv(a) {
+  const text = String(a.cv_text == null ? "" : a.cv_text).replace(/\u0000/g, "").trim();
+  if (text.length < CV_MIN) throw new Error("the CV text is too short; paste it or choose a PDF with selectable text");
+  if (text.length > CV_MAX) throw new Error(`the CV text is over ${CV_MAX / 1000} K characters; trim it`);
+  const perspective = CV_PERSPECTIVES.includes(String(a.perspective)) ? String(a.perspective) : "own";
+  const target_role = str(a.target_role, 200).trim()
+    || "Macro / systematic quantitative researcher at a hedge fund";
+  const label = str(a.label, 80).replace(/\.pdf$/i, "").trim();
+  const question = ("CV review" + (label ? ": " + label : "") + " — " + target_role).slice(0, 300);
+  return { text, perspective, target_role, question };
 }
 
 export async function listQueue(env) { return readList(env, QUEUE); }
@@ -118,12 +163,24 @@ export async function listQueue(env) { return readList(env, QUEUE); }
 export async function claimNext(env) {
   const q = await readList(env, QUEUE);
   const now = Date.now();
-  const r = q.find((x) => x.status === "queued"
-    || (x.status === "running" && now - Date.parse(x.claimed_at || 0) > RECLAIM_MS));
-  if (!r) return { request: null, note: "the queue is empty" };
-  r.status = "running"; r.claimed_at = new Date(now).toISOString();
+  for (const r of q) {
+    if (!(r.status === "queued"
+      || (r.status === "running" && now - Date.parse(r.claimed_at || 0) > RECLAIM_MS))) continue;
+    const out = { request_id: r.id, question: r.question, thread_id: r.thread_id, mode: modeOf(r.mode) };
+    if (out.mode === "cvreview") {
+      const text = await env.SAVED_PAPERS.get(CV_KEY(r.id));
+      if (!text) {          // expired before a run reached it: nothing to review
+        r.status = "expired"; r.done_at = new Date(now).toISOString();
+        continue;
+      }
+      Object.assign(out, { cv_text: text, perspective: r.perspective || "own", target_role: r.target_role || "" });
+    }
+    r.status = "running"; r.claimed_at = new Date(now).toISOString();
+    await writeList(env, QUEUE, q);
+    return { request: out };
+  }
   await writeList(env, QUEUE, q);
-  return { request: { request_id: r.id, question: r.question, thread_id: r.thread_id, mode: modeOf(r.mode) } };
+  return { request: null, note: "the queue is empty" };
 }
 
 async function finishRequest(env, rid, noteId) {
@@ -132,6 +189,7 @@ async function finishRequest(env, rid, noteId) {
   if (!r) return;
   r.status = "done"; r.note_id = noteId; r.done_at = new Date().toISOString();
   await writeList(env, QUEUE, q);
+  if (r.mode === "cvreview") await env.SAVED_PAPERS.delete(CV_KEY(rid));
 }
 
 // ---- fire on press ----------------------------------------------------------
@@ -182,6 +240,7 @@ export async function fireRoutine(env, why) {
 export async function dropRequest(env, rid) {
   const q = await readList(env, QUEUE);
   await writeList(env, QUEUE, q.filter((x) => x.id !== rid));
+  if (/^q[a-z0-9-]{1,40}$/i.test(String(rid))) await env.SAVED_PAPERS.delete(CV_KEY(rid));
 }
 
 // ---- candidates from outside the archive ----------------------------------

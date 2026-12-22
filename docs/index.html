@@ -689,7 +689,8 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <button id="t-pdf" hidden></button>
       <button id="t-classics">Classics</button>
       <button id="t-anchors">Anchors</button>
-      <button id="t-ask" hidden></button>
+      <button id="t-ask" hidden>Ask</button>
+      <button id="t-cv" hidden>CV review</button>
       <button id="t-saved" hidden></button>
     </div>
     <div class="tagbar" id="tagbar" hidden></div>
@@ -2699,7 +2700,7 @@ function runCouncilInCode(q){
   toast('Copied /council — paste it into a Claude Code session on the quant-digest repo. The verdict appears here when it finishes.');
 }
 let COUNCIL_SIG='',COUNCIL_POLL=0,COUNCIL_STALE=false;
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&VIEW==='ask'&&COUNCIL_STALE)loadCouncilIdx(true);});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(VIEW==='ask'||VIEW==='cv')&&COUNCIL_STALE)loadCouncilIdx(true);});
 let COUNCIL_IDX=null;const COUNCIL_FULL={};
 function loadCouncilIdx(force){
   if(COUNCIL_IDX&&!force&&!COUNCIL_STALE)return;
@@ -2711,14 +2712,15 @@ function loadCouncilIdx(force){
     const sig=JSON.stringify([n.map(x=>x.id),q.map(x=>x.id+x.status)]);
     const changed=sig!==COUNCIL_SIG;COUNCIL_SIG=sig;
     if(VIEW==='ask'&&changed){const ta=$('askq'),v=ta?ta.value:'';renderAsk();const t2=$('askq');if(t2&&v)t2.value=v;}
+    if(VIEW==='cv'&&changed){cvKeep();renderCv();}
     // while something runs in the background, look again every minute so
     // queued -> running -> done shows without a reload
     clearTimeout(COUNCIL_POLL);
     if(q.some(r=>r.status==='queued'||r.status==='running'))
-      COUNCIL_POLL=setTimeout(()=>{if(VIEW==='ask'&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
+      COUNCIL_POLL=setTimeout(()=>{if((VIEW==='ask'||VIEW==='cv')&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
   });
 }
-const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement'};
+const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review'};
 const bgTag=m=>BG_LABEL[m]||'Council';
 // Background answers are Markdown: /m/answer.js formats them with links (it
 // escapes first and keeps only http(s) links); plain text if it did not load.
@@ -2734,15 +2736,17 @@ function councilNoteBody(n){
 }
 function councilCard(n){
   const d=String(n.at||'').slice(0,16).replace('T',' ');
-  return `<details class="cnote" data-cid="${esc(n.id)}"><summary><span class="ctag">${esc(bgTag(n.mode))}</span> ${esc(n.question)} <span class="cdate">${esc(d)}</span></summary>
+  return `<details class="cnote" data-cid="${esc(n.id)}"><summary><span class="ctag">${esc(bgTag(n.mode))}</span>${n.score!=null?`<span class="ctag">${esc(n.score)}/100</span>`:''} ${esc(n.question)} <span class="cdate">${esc(d)}</span></summary>
     <div class="cbody">${COUNCIL_FULL[n.id]?councilNoteBody(COUNCIL_FULL[n.id]):'Loading…'}</div></details>`;
 }
 function savedCouncilsBlock(){
   loadCouncilIdx();
   const cands=candidatesBlock();
-  const mine=COUNCIL_IDX.filter(n=>n.thread_id===CHAT_ID);
-  const rest=COUNCIL_IDX.filter(n=>n.thread_id!==CHAT_ID);
-  const waiting=(COUNCIL_Q||[]).filter(r=>r.status==='queued'||r.status==='running');
+  // CV reviews have their own tab (renderCv), so they are left out here
+  const ix=COUNCIL_IDX.filter(n=>n.mode!=='cvreview');
+  const mine=ix.filter(n=>n.thread_id===CHAT_ID);
+  const rest=ix.filter(n=>n.thread_id!==CHAT_ID);
+  const waiting=(COUNCIL_Q||[]).filter(r=>r.mode!=='cvreview'&&(r.status==='queued'||r.status==='running'));
   const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> <span class="ctag">${esc(bgTag(r.mode))}</span> ${esc(r.question)}
     <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}${r.thread_id==='phone'?' · from the phone':''}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
   const nokey=waiting.length&&ROUTINE_KEYS&&!ROUTINE_KEYS.length
@@ -2824,6 +2828,100 @@ function wireCouncilNotes(){
     if(!confirm('Delete this saved council?'))return;
     fetch('/api/council?id='+encodeURIComponent(b.dataset.cdel),{method:'DELETE'}).then(()=>loadCouncilIdx(true));
   });
+}
+// ---- CV review ---------------------------------------------------------
+// A seasoned quantitative researcher reviews a CV and scores it
+// (.claude/commands/cv-review.md). It runs on the owner's Claude plan through
+// the same private queue as Run in background on the Ask tab, so no API key
+// is spent and the page can be closed while it works.
+//
+// A CV IS PERSONAL DATA. A PDF is read HERE, with the same pdf.js as an
+// uploaded paper, and only its text is sent; the file never leaves the
+// browser. The text waits in the private KV store until the review is
+// written, is then deleted, and expires after 14 days in any case
+// (functions/_lib/council.js). It never reaches the archive or the repo.
+const CV_ROLES=['Macro / systematic quantitative researcher at a hedge fund',
+  'Systematic macro / CTA quant researcher','Systematic equity / factor quant researcher',
+  'Quant researcher at a multi-strategy fund','Quant researcher at an asset manager',
+  'Quant strategist at a bank'];
+const CV_MIN=200,CV_MAX=40000,NL=String.fromCharCode(10);
+let CV={text:'',label:'',persp:'own',role:CV_ROLES[0],info:'',stat:null};
+const cvNotes=()=>(COUNCIL_IDX||[]).filter(n=>n.mode==='cvreview');
+const cvWaiting=()=>(COUNCIL_Q||[]).filter(r=>r.mode==='cvreview'&&(r.status==='queued'||r.status==='running'));
+const cvStatHtml=()=>CV.stat?`<div id="cvstat" class="askbgstat ${CV.stat.k}" role="status">${esc(CV.stat.t)}</div>`:'<div id="cvstat" hidden></div>';
+function setCvStat(k,t){CV.stat=k?{k,t}:null;const n=$('cvstat');if(n)n.outerHTML=cvStatHtml();if(k&&k!=='busy')toast(t);}
+// Lines, not passages: a CV is short bullets, which the paper extractor
+// would drop as captions.
+async function cvPdfText(file){
+  const pdfjs=await loadPdfJs();
+  const doc=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
+  const pages=[];
+  for(let p=1;p<=doc.numPages&&p<=8;p++){
+    const page=await doc.getPage(p);
+    pages.push(_pagePassages((await page.getTextContent()).items).join(NL));
+  }
+  return pages.join(NL+NL).trim();
+}
+function cvKeep(){
+  const t=$('cvtext');if(t)CV.text=t.value;
+  const r=$('cvrole');if(r)CV.role=r.value;
+}
+function renderCv(){
+  loadCouncilIdx();
+  const notes=cvNotes(),waiting=cvWaiting(),n=CV.text.trim().length;
+  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> ${esc(r.question)}
+    <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
+  const nokey=waiting.length&&ROUTINE_KEYS&&!ROUTINE_KEYS.length
+    ?'<div class="cwhy">No background routine is set up yet, so this waits until one is (Ask tab, <b>Background routine key</b>).</div>':'';
+  $('view').innerHTML=`<div class="dateline">CV review <span class="n">· a seasoned quant researcher reads it, scores it out of 100 and says what to change · on your Claude plan</span></div>
+    <div class="askmode" style="margin-top:12px">
+      <button data-cvp="own" class="${CV.persp==='own'?'on':''}" title="Coaching: red flags, rewrites and the questions it will invite">My CV</button>
+      <button data-cvp="candidate" class="${CV.persp==='candidate'?'on':''}" title="Screening: what the evidence supports and what to probe in an interview">A candidate's CV</button>
+    </div>
+    <label class="outtog" style="flex-wrap:wrap">Target role
+      <input id="cvrole" list="cvroles" value="${esc(CV.role)}" maxlength="200" style="flex:1;min-width:240px;font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink)">
+      <datalist id="cvroles">${CV_ROLES.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></label>
+    <div class="askbox"><textarea id="cvtext" rows="10" placeholder="Paste the CV text here, or choose a PDF below">${esc(CV.text)}</textarea>
+      <button id="cvsend">Review in background</button></div>
+    <label class="outtog">PDF or text file <input type="file" id="cvfile" accept=".pdf,application/pdf,.txt,.md,text/plain">
+      <span class="cdate" id="cvinfo">${esc(CV.info||(n?n.toLocaleString()+' characters':''))}</span></label>
+    <div class="cwhy">A PDF is read in your browser; only its text is sent. The text is kept privately until the review is written, then deleted, and never goes into the archive or the repository. Claude starts within about a minute and the review appears below; you can close the page.</div>
+    ${cvStatHtml()}
+    <div class="councils">${wq}${nokey}${notes.length?notes.map(councilCard).join(''):(wq?'':'<div class="cwhy">No reviews yet.</div>')}</div>`;
+  document.querySelectorAll('[data-cvp]').forEach(b=>b.onclick=()=>{cvKeep();CV.persp=b.dataset.cvp;renderCv();});
+  $('cvtext').oninput=()=>{CV.text=$('cvtext').value;CV.info='';const i=$('cvinfo');if(i)i.textContent=CV.text.trim().length.toLocaleString()+' characters';};
+  $('cvrole').onchange=()=>{CV.role=$('cvrole').value;};
+  $('cvfile').onchange=async e=>{
+    const f=e.target.files&&e.target.files[0];if(!f)return;
+    cvKeep();CV.label=f.name;CV.info='Reading '+f.name+'…';const i=$('cvinfo');if(i)i.textContent=CV.info;
+    try{
+      const isPdf=/pdf$/i.test(f.name)||f.type==='application/pdf';
+      const t=isPdf?await cvPdfText(f):(await f.text()).trim();
+      CV.text=t;
+      CV.info=t.length<CV_MIN?f.name+': almost no text found. If it is a scanned PDF, paste the text instead.':f.name+' · '+t.length.toLocaleString()+' characters read in your browser';
+    }catch(err){CV.info='Could not read '+f.name+': '+String(err.message||err).slice(0,120);}
+    renderCv();
+  };
+  $('cvsend').onclick=cvSubmit;
+  wireCouncilNotes();
+}
+function cvSubmit(){
+  cvKeep();
+  const text=CV.text.trim();
+  if(text.length<CV_MIN){setCvStat('err','Paste the CV text or choose a PDF first.');return;}
+  if(text.length>CV_MAX){setCvStat('err','That is over '+(CV_MAX/1000)+'K characters. Trim it to the CV itself.');return;}
+  setCvStat('busy','Sending it to the queue…');
+  const b=$('cvsend');if(b)b.disabled=true;
+  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({mode:'cvreview',cv_text:text,perspective:CV.persp,target_role:String(CV.role||'').trim(),label:CV.label,thread_id:'cv'}),
+    signal:AbortSignal.timeout?AbortSignal.timeout(20000):undefined})
+    .then(r=>r.text().then(t=>{let j;try{j=JSON.parse(t);}catch(e){j={error:(r.redirected?'signed out — reload the page to sign in again':t.slice(0,120))};}
+      if(!r.ok||!j.id)throw new Error((j.error||('HTTP '+r.status))+(r.ok?'':' (HTTP '+r.status+')'));return j;}))
+    .then(j=>{CV.text='';CV.label='';CV.info='';const t=$('cvtext');if(t)t.value='';
+      setCvStat(j.started?'ok':'warn',j.started?'Started — Claude is reviewing it now. The review appears here in a few minutes.'
+        :'Queued, but Claude was not started ('+(j.start_note||'unknown reason')+'). The hourly run picks it up.');loadCouncilIdx(true);})
+    .catch(e=>setCvStat('err','Not sent: '+String(e.message||e).slice(0,220)))
+    .finally(()=>{const b2=$('cvsend');if(b2)b2.disabled=false;});
 }
 function openInClaude(q){
   q=String(q||'').trim();
@@ -3925,6 +4023,7 @@ function render(){if(VIEW.slice(0,3)==='sl:'){renderSleeve(VIEW.slice(3));return
   if(VIEW==="map"){renderMap();return;}
   if(VIEW==="pmap"){renderPaperMap();return;}
   if(VIEW==="pdf"){renderPdf();return;}
+  if(VIEW==="cv"){renderCv();return;}
   VIEW==="weekly"?renderWeekly():VIEW==="monthly"?renderMonthly():VIEW==="ask"?renderAsk():VIEW==="foryou"?renderForYou():VIEW==="watched"?renderWatched():VIEW==="anchors"?renderAnchors():VIEW==="nber"?renderNBER():VIEW==="recent"?renderRecent():VIEW==="practitioners"?renderPractitioners():VIEW==="archive"?renderArchive():VIEW==="saved"?renderSaved():renderClassics();}
 // Eleven flat tabs gave every destination the same weight and scrolled half of
 // them off screen. They group by INTENT: read what's new, question the corpus,
@@ -3932,7 +4031,7 @@ function render(){if(VIEW.slice(0,3)==='sl:'){renderSleeve(VIEW.slice(3));return
 // groups of one -- they are modes, not lists, so they get no sub-row.
 const GROUPS={
   papers:['recent','foryou','watched','nber','monthly','weekly','practitioners','archive','map','pmap','pdf'],
-  ask:['ask'],
+  ask:['ask','cv'],
   shelf:['classics','anchors'],
   saved:['saved'],
 };
@@ -3989,6 +4088,7 @@ function setView(v){
 Object.keys(GROUPS).forEach(g=>{$('g-'+g).onclick=()=>setGroup(g);});
 $('t-recent').onclick=()=>setView('recent');
 $('t-ask').onclick=()=>setView('ask');
+$('t-cv').onclick=()=>setView('cv');
 $('t-foryou').onclick=()=>setView('foryou');
 $('t-watched').onclick=()=>setView('watched');
 $('t-nber').onclick=()=>setView('nber');
