@@ -58,6 +58,11 @@ async function readIndex(env) {
 
 export async function saveCouncil(env, a) {
   const note = cleanNote(a || {});
+  const rid0 = str(a && a.request_id, 40);
+  if (note.mode === "cvreview" && rid0) {
+    const req = (await readList(env, QUEUE)).find((x) => x.id === rid0);
+    if (req && req.by) note.by = req.by;
+  }
   const id = Date.now().toString(36) + "-" + crypto.randomUUID().slice(0, 8);
   const at = new Date().toISOString();
   await env.SAVED_PAPERS.put(KEY(id), JSON.stringify(Object.assign({ id, at }, note)));
@@ -66,6 +71,7 @@ export async function saveCouncil(env, a) {
   const idx = await readIndex(env);
   const entry = { id, at, question: note.question.slice(0, 200), thread_id: note.thread_id, mode: note.mode };
   if (note.score != null) entry.score = note.score;
+  if (note.by) entry.by = note.by;
   idx.unshift(entry);
   await env.SAVED_PAPERS.put(IDX, JSON.stringify(idx.slice(0, MAX_INDEX)));
   const rid = str(a && a.request_id, 40);
@@ -74,6 +80,11 @@ export async function saveCouncil(env, a) {
     : "Saved. It shows in the site's Council tab" +
     (note.thread_id ? " under that conversation." : ", under Saved councils.") };
 }
+
+// A CV review is visible only to the person who sent the CV. Everything else
+// on the site is shared by everyone the Access policy lets in.
+export const maysee = (x, email) => !x || x.mode !== "cvreview" || !x.by
+  || x.by === String(email || "").toLowerCase();
 
 export async function listNotes(env, thread) {
   const idx = await readIndex(env);
@@ -121,6 +132,9 @@ export async function enqueue(env, a) {
     question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", mode, status: "queued" };
   if (cv) {
     r.perspective = cv.perspective; r.target_role = cv.target_role;
+    // Whose review it is: the verified Cloudflare Access email
+    // (api/_middleware.js). Only that person sees the review.
+    r.by = str(a.by, 200).toLowerCase();
     // The CV text itself sits under its own key, never in the queue list
     // (which the site lists in full), and expires on its own.
     await env.SAVED_PAPERS.put(CV_KEY(r.id), cv.text, { expirationTtl: CV_TTL_S });

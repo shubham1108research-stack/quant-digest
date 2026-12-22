@@ -2885,7 +2885,7 @@ function renderCv(){
       <button id="cvsend">Review in background</button></div>
     <label class="outtog">PDF or text file <input type="file" id="cvfile" accept=".pdf,application/pdf,.txt,.md,text/plain">
       <span class="cdate" id="cvinfo">${esc(CV.info||(n?n.toLocaleString()+' characters':''))}</span></label>
-    <div class="cwhy">A PDF is read in your browser; only its text is sent. The text is kept privately until the review is written, then deleted, and never goes into the archive or the repository. Claude starts within about a minute and the review appears below; you can close the page.</div>
+    <div class="cwhy">A PDF is read in your browser; only its text is sent. Claude reviews it; the text is kept privately until the review is written, then deleted, and never goes into the archive or the repository. Only you see your reviews. Claude starts within about a minute and the review appears below; you can close the page.</div>
     ${cvStatHtml()}
     <div class="councils">${wq}${nokey}${notes.length?notes.map(councilCard).join(''):(wq?'':'<div class="cwhy">No reviews yet.</div>')}</div>`;
   document.querySelectorAll('[data-cvp]').forEach(b=>b.onclick=()=>{cvKeep();CV.persp=b.dataset.cvp;renderCv();});
