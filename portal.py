@@ -2988,7 +2988,8 @@ function loadCouncilIdx(force){
       COUNCIL_POLL=setTimeout(()=>{if((VIEW==='ask'||VIEW==='cv')&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
   });
 }
-const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review'};
+const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review',cvprep:'Interview prep'};
+const isCvM=m=>m==='cvreview'||m==='cvprep';
 const bgTag=m=>BG_LABEL[m]||'Council';
 // Background answers are Markdown: /m/answer.js formats them with links (it
 // escapes first and keeps only http(s) links); plain text if it did not load.
@@ -3011,10 +3012,10 @@ function savedCouncilsBlock(){
   loadCouncilIdx();
   const cands=candidatesBlock();
   // CV reviews have their own tab (renderCv), so they are left out here
-  const ix=COUNCIL_IDX.filter(n=>n.mode!=='cvreview');
+  const ix=COUNCIL_IDX.filter(n=>!isCvM(n.mode));
   const mine=ix.filter(n=>n.thread_id===CHAT_ID);
   const rest=ix.filter(n=>n.thread_id!==CHAT_ID);
-  const waiting=(COUNCIL_Q||[]).filter(r=>r.mode!=='cvreview'&&(r.status==='queued'||r.status==='running'));
+  const waiting=(COUNCIL_Q||[]).filter(r=>!isCvM(r.mode)&&(r.status==='queued'||r.status==='running'));
   const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> <span class="ctag">${esc(bgTag(r.mode))}</span> ${esc(r.question)}
     <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}${r.thread_id==='phone'?' \u00b7 from the phone':''}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
   const nokey=waiting.length&&ROUTINE_KEYS&&!ROUTINE_KEYS.length
@@ -3113,9 +3114,9 @@ const CV_ROLES=['Macro / systematic quantitative researcher at a hedge fund',
   'Quant researcher at a multi-strategy fund','Quant researcher at an asset manager',
   'Quant strategist at a bank'];
 const CV_MIN=200,CV_MAX=40000,NL=String.fromCharCode(10);
-let CV={text:'',label:'',persp:'own',role:CV_ROLES[0],info:'',stat:null};
-const cvNotes=()=>(COUNCIL_IDX||[]).filter(n=>n.mode==='cvreview');
-const cvWaiting=()=>(COUNCIL_Q||[]).filter(r=>r.mode==='cvreview'&&(r.status==='queued'||r.status==='running'));
+let CV={text:'',label:'',task:'cvreview',persp:'own',role:CV_ROLES[0],info:'',stat:null};
+const cvNotes=()=>(COUNCIL_IDX||[]).filter(n=>isCvM(n.mode));
+const cvWaiting=()=>(COUNCIL_Q||[]).filter(r=>isCvM(r.mode)&&(r.status==='queued'||r.status==='running'));
 const cvStatHtml=()=>CV.stat?`<div id="cvstat" class="askbgstat ${CV.stat.k}" role="status">${esc(CV.stat.t)}</div>`:'<div id="cvstat" hidden></div>';
 function setCvStat(k,t){CV.stat=k?{k,t}:null;const n=$('cvstat');if(n)n.outerHTML=cvStatHtml();if(k&&k!=='busy')toast(t);}
 // Lines, not passages: a CV is short bullets, which the paper extractor
@@ -3137,12 +3138,17 @@ function cvKeep(){
 function renderCv(){
   loadCouncilIdx();
   const notes=cvNotes(),waiting=cvWaiting(),n=CV.text.trim().length;
-  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> ${esc(r.question)}
+  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> <span class="ctag">${esc(bgTag(r.mode))}</span> ${esc(r.question)}
     <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
   const nokey=waiting.length&&ROUTINE_KEYS&&!ROUTINE_KEYS.length
     ?'<div class="cwhy">No background routine is set up yet, so this waits until one is (Ask tab, <b>Background routine key</b>).</div>':'';
-  $('view').innerHTML=`<div class="dateline">CV review <span class="n">· a seasoned quant researcher reads it, scores it out of 100 and says what to change · on your Claude plan</span></div>
+  const prep=CV.task==='cvprep';
+  $('view').innerHTML=`<div class="dateline">CV review <span class="n">· a seasoned quant researcher reads your CV: a review scored out of 100, or interview prep with likely questions and what to read · on your Claude plan</span></div>
     <div class="askmode" style="margin-top:12px">
+      <button data-cvt="cvreview" class="${prep?'':'on'}" title="Scorecard, red flags, rewrites and the top three changes">Review</button>
+      <button data-cvt="cvprep" class="${prep?'on':''}" title="The questions a panel will ask about this CV and the role, with papers from your archive and beyond to prepare from">Interview prep</button>
+    </div>
+    <div class="askmode" style="${prep?'display:none':''}">
       <button data-cvp="own" class="${CV.persp==='own'?'on':''}" title="Coaching: red flags, rewrites and the questions it will invite">My CV</button>
       <button data-cvp="candidate" class="${CV.persp==='candidate'?'on':''}" title="Screening: what the evidence supports and what to probe in an interview">A candidate's CV</button>
     </div>
@@ -3150,12 +3156,13 @@ function renderCv(){
       <input id="cvrole" list="cvroles" value="${esc(CV.role)}" maxlength="200" style="flex:1;min-width:240px;font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink)">
       <datalist id="cvroles">${CV_ROLES.map(r=>`<option value="${esc(r)}">`).join('')}</datalist></label>
     <div class="askbox"><textarea id="cvtext" rows="10" placeholder="Paste the CV text here, or choose a PDF below">${esc(CV.text)}</textarea>
-      <button id="cvsend">Review in background</button></div>
+      <button id="cvsend">${prep?'Prep in background':'Review in background'}</button></div>
     <label class="outtog">PDF or text file <input type="file" id="cvfile" accept=".pdf,application/pdf,.txt,.md,text/plain">
       <span class="cdate" id="cvinfo">${esc(CV.info||(n?n.toLocaleString()+' characters':''))}</span></label>
-    <div class="cwhy">A PDF is read in your browser; only its text is sent. Claude reviews it; the text is kept privately until the review is written, then deleted, and never goes into the archive or the repository. Only you see your reviews. Claude starts within about a minute and the review appears below; you can close the page.</div>
+    <div class="cwhy">A PDF is read in your browser; only its text is sent. Claude reviews it; the text is kept privately until the review is written, then deleted, and never goes into the archive or the repository. Only you see what you send and what comes back. Claude starts within about a minute and the review appears below; you can close the page.</div>
     ${cvStatHtml()}
-    <div class="councils">${wq}${nokey}${notes.length?notes.map(councilCard).join(''):(wq?'':'<div class="cwhy">No reviews yet.</div>')}</div>`;
+    <div class="councils">${wq}${nokey}${notes.length?notes.map(councilCard).join(''):(wq?'':'<div class="cwhy">Nothing here yet.</div>')}</div>`;
+  document.querySelectorAll('[data-cvt]').forEach(b=>b.onclick=()=>{cvKeep();CV.task=b.dataset.cvt;renderCv();});
   document.querySelectorAll('[data-cvp]').forEach(b=>b.onclick=()=>{cvKeep();CV.persp=b.dataset.cvp;renderCv();});
   $('cvtext').oninput=()=>{CV.text=$('cvtext').value;CV.info='';const i=$('cvinfo');if(i)i.textContent=CV.text.trim().length.toLocaleString()+' characters';};
   $('cvrole').onchange=()=>{CV.role=$('cvrole').value;};
@@ -3181,12 +3188,12 @@ function cvSubmit(){
   setCvStat('busy','Sending it to the queue…');
   const b=$('cvsend');if(b)b.disabled=true;
   fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},
-    body:JSON.stringify({mode:'cvreview',cv_text:text,perspective:CV.persp,target_role:String(CV.role||'').trim(),label:CV.label,thread_id:'cv'}),
+    body:JSON.stringify({mode:CV.task,cv_text:text,perspective:CV.persp,target_role:String(CV.role||'').trim(),label:CV.label,thread_id:'cv'}),
     signal:AbortSignal.timeout?AbortSignal.timeout(20000):undefined})
     .then(r=>r.text().then(t=>{let j;try{j=JSON.parse(t);}catch(e){j={error:(r.redirected?'signed out — reload the page to sign in again':t.slice(0,120))};}
       if(!r.ok||!j.id)throw new Error((j.error||('HTTP '+r.status))+(r.ok?'':' (HTTP '+r.status+')'));return j;}))
     .then(j=>{CV.text='';CV.label='';CV.info='';const t=$('cvtext');if(t)t.value='';
-      setCvStat(j.started?'ok':'warn',j.started?'Started — Claude is reviewing it now. The review appears here in a few minutes.'
+      setCvStat(j.started?'ok':'warn',j.started?'Started — Claude is working on it now. It appears here in a few minutes.'
         :'Queued, but Claude was not started ('+(j.start_note||'unknown reason')+'). The hourly run picks it up.');loadCouncilIdx(true);})
     .catch(e=>setCvStat('err','Not sent: '+String(e.message||e).slice(0,220)))
     .finally(()=>{const b2=$('cvsend');if(b2)b2.disabled=false;});

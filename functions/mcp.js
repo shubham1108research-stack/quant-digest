@@ -101,7 +101,7 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {
       question: { type: "string", description: "The question the council answered." },
       thread_id: { type: "string", description: "The site tab id, if /council was given [thread:ID]." },
-      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview"],
+      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep"],
         description: "From next_council_request; council when omitted. Only council needs specialists." },
       score: { type: "integer", minimum: 0, maximum: 100,
         description: "cvreview only: the overall score out of 100 from the review." },
@@ -137,7 +137,7 @@ const TOOLS = [
     title: "Next queued council question",
     description: "For an unattended routine: claims the oldest question queued on the site's Council "
       + "tab and returns {request_id, question, thread_id, mode}, or {request: null} when the queue is "
-      + "empty. A cvreview request also carries cv_text, perspective (own or candidate) and target_role: "
+      + "empty. A cvreview or cvprep request also carries cv_text, perspective (own or candidate) and target_role: "
       + "the CV is private, so never write it to a file, a log or a repository, and never look its "
       + "author up. Answer it as its mode says (see /council-queue), then pass request_id and mode to save_council.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },

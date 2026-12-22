@@ -19,8 +19,11 @@ const MAX_TOTAL = 160000;       // the whole note
 const str = (v, n) => String(v == null ? "" : v).slice(0, n);
 // What a queued request asks for. council = five subagents (/council); the
 // rest are one agent answering from the archive (see council-queue.md).
-// cvreview = a senior quant researcher reviews a CV (.claude/commands/cv-review.md).
-export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview"];
+// cvreview = a senior quant researcher reviews a CV (.claude/commands/cv-review.md);
+// cvprep = interview prep from a CV: likely questions and sources (cv-prep.md).
+export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep"];
+export const CV_MODES = ["cvreview", "cvprep"];
+const isCv = (m) => CV_MODES.includes(m);
 const modeOf = (m) => (MODES.includes(String(m || "")) ? String(m) : "council");
 
 export function cleanNote(a) {
@@ -59,7 +62,7 @@ async function readIndex(env) {
 export async function saveCouncil(env, a) {
   const note = cleanNote(a || {});
   const rid0 = str(a && a.request_id, 40);
-  if (note.mode === "cvreview" && rid0) {
+  if (isCv(note.mode) && rid0) {
     const req = (await readList(env, QUEUE)).find((x) => x.id === rid0);
     if (req && req.by) note.by = req.by;
   }
@@ -76,14 +79,14 @@ export async function saveCouncil(env, a) {
   await env.SAVED_PAPERS.put(IDX, JSON.stringify(idx.slice(0, MAX_INDEX)));
   const rid = str(a && a.request_id, 40);
   if (rid) await finishRequest(env, rid, id);
-  return { saved: true, id, at, note: note.mode === "cvreview" ? "Saved. It shows on the site's CV review tab."
+  return { saved: true, id, at, note: isCv(note.mode) ? "Saved. It shows on the site's CV review tab."
     : "Saved. It shows in the site's Council tab" +
     (note.thread_id ? " under that conversation." : ", under Saved councils.") };
 }
 
 // A CV review is visible only to the person who sent the CV. Everything else
 // on the site is shared by everyone the Access policy lets in.
-export const maysee = (x, email) => !x || x.mode !== "cvreview" || !x.by
+export const maysee = (x, email) => !x || !isCv(x.mode) || !x.by
   || x.by === String(email || "").toLowerCase();
 
 export async function listNotes(env, thread) {
@@ -120,7 +123,7 @@ const writeList = (env, key, v) => env.SAVED_PAPERS.put(key, JSON.stringify(v));
 
 export async function enqueue(env, a) {
   const mode = modeOf(a.mode);
-  const cv = mode === "cvreview" ? cleanCv(a) : null;
+  const cv = isCv(mode) ? cleanCv(a, mode) : null;
   const question = cv ? cv.question : str(a.question, 1000).trim();
   if (!question) throw new Error("question is required");
   const t = str(a.thread_id, 64).trim();
@@ -142,7 +145,7 @@ export async function enqueue(env, a) {
   q.push(r);
   // a request that falls off the end of the list takes its CV with it
   for (const old of q.slice(0, Math.max(0, q.length - 100))) {
-    if (old.mode === "cvreview") await env.SAVED_PAPERS.delete(CV_KEY(old.id));
+    if (isCv(old.mode)) await env.SAVED_PAPERS.delete(CV_KEY(old.id));
   }
   await writeList(env, QUEUE, q.slice(-100));
   return r;
@@ -160,7 +163,7 @@ const CV_TTL_S = 14 * 24 * 3600;
 const CV_MIN = 200, CV_MAX = 40000;
 export const CV_PERSPECTIVES = ["own", "candidate"];
 
-export function cleanCv(a) {
+export function cleanCv(a, mode) {
   const text = String(a.cv_text == null ? "" : a.cv_text).replace(/\u0000/g, "").trim();
   if (text.length < CV_MIN) throw new Error("the CV text is too short; paste it or choose a PDF with selectable text");
   if (text.length > CV_MAX) throw new Error(`the CV text is over ${CV_MAX / 1000} K characters; trim it`);
@@ -168,7 +171,8 @@ export function cleanCv(a) {
   const target_role = str(a.target_role, 200).trim()
     || "Macro / systematic quantitative researcher at a hedge fund";
   const label = str(a.label, 80).replace(/\.pdf$/i, "").trim();
-  const question = ("CV review" + (label ? ": " + label : "") + " — " + target_role).slice(0, 300);
+  const what = mode === "cvprep" ? "Interview prep" : "CV review";
+  const question = (what + (label ? ": " + label : "") + " — " + target_role).slice(0, 300);
   return { text, perspective, target_role, question };
 }
 
@@ -181,7 +185,7 @@ export async function claimNext(env) {
     if (!(r.status === "queued"
       || (r.status === "running" && now - Date.parse(r.claimed_at || 0) > RECLAIM_MS))) continue;
     const out = { request_id: r.id, question: r.question, thread_id: r.thread_id, mode: modeOf(r.mode) };
-    if (out.mode === "cvreview") {
+    if (isCv(out.mode)) {
       const text = await env.SAVED_PAPERS.get(CV_KEY(r.id));
       if (!text) {          // expired before a run reached it: nothing to review
         r.status = "expired"; r.done_at = new Date(now).toISOString();
@@ -203,7 +207,7 @@ async function finishRequest(env, rid, noteId) {
   if (!r) return;
   r.status = "done"; r.note_id = noteId; r.done_at = new Date().toISOString();
   await writeList(env, QUEUE, q);
-  if (r.mode === "cvreview") await env.SAVED_PAPERS.delete(CV_KEY(rid));
+  if (isCv(r.mode)) await env.SAVED_PAPERS.delete(CV_KEY(rid));
 }
 
 // ---- fire on press ----------------------------------------------------------

@@ -524,7 +524,7 @@
   var DRAFT = store.get('qd_m_draft', '');
   var CIDX = null;               // {notes, queue, cands, keys} or null while loading
   var CFULL = {};
-  var BG_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Lit review', build: 'Build note', explain: 'Explain', implement: 'Implement', cvreview: 'CV review' };
+  var BG_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Lit review', build: 'Build note', explain: 'Explain', implement: 'Implement', cvreview: 'CV review', cvprep: 'Interview prep' };
   var CSIG = '', CPOLL = 0, CSTALE = false;
   function busy(q) { return (q || []).some(function (r) { return r.status === 'queued' || r.status === 'running'; }); }
   function loadCouncil(force) {

@@ -11,10 +11,11 @@ You are running unattended, on a schedule. Nobody is watching, so never stop to 
    2. Let MODE = `request.mode` (treat a missing mode as `council`), THREAD_ID = `request.thread_id`, REQUEST_ID = `request.request_id`.
    3. If MODE is `council`: run the council on `request.question` exactly as `.claude/commands/council.md` says, steps 2 to 6, passing `mode: "council"` and REQUEST_ID to `save_council`.
    4. If MODE is `cvreview`: review the CV exactly as `.claude/commands/cv-review.md` says, with CV_TEXT `request.cv_text`, PERSPECTIVE `request.perspective`, TARGET_ROLE `request.target_role`, THREAD_ID and REQUEST_ID. Do not search the archive or outside for it, and never write or print the CV text.
+      If MODE is `cvprep`: write the interview prep exactly as `.claude/commands/cv-prep.md` says, with the same inputs. Search topics and methods, never the person, and never write or print the CV text.
    5. Otherwise answer it yourself, in this session, as described under **Single-answer requests** below.
    6. If a step fails, still call `save_council` with `request_id`, `mode`, what you have, and a verdict that begins "INCOMPLETE:" and says what failed, so the request does not sit in the queue for ever.
 
-3. **Finish.** Print one line per request handled: its mode, the question, whether it was saved, and the number of papers cited and suggested (for a `cvreview`, the mode, whether it was saved and the score; nothing from the CV). Do not write anything to the repository: it is public.
+3. **Finish.** Print one line per request handled: its mode, the question, whether it was saved, and the number of papers cited and suggested (for a `cvreview` or `cvprep`, the mode, whether it was saved and the score if any; nothing from the CV). Do not write anything to the repository: it is public.
 
 ## Single-answer requests
 
