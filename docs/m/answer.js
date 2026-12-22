@@ -198,7 +198,7 @@
     return out.join('\n');
   }
 
-  var MODE_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Literature review', build: 'Build note', explain: 'Paper explained', implement: 'Implementation spec' };
+  var MODE_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Literature review', build: 'Build note', explain: 'Paper explained', implement: 'Implementation spec', cvreview: 'CV review', cvprep: 'Interview prep' };
 
   // The CSS for answers inside the site AND for the saved page. The class is
   // qdans, not qa: the desktop Ask tab already uses .qa for a question block.
