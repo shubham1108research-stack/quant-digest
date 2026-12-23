@@ -5,6 +5,7 @@ The papers themselves are in the private site, not in this repository.
 
 | Date | New papers | In the archive | Waiting for a score |
 |---|---:|---:|---:|
+| 2026-12-23 | 191 | 35,638 | 347 |
 | 2026-12-22 | 220 | 35,535 | 373 |
 | 2026-12-21 | 175 | 35,374 | 406 |
 | 2026-12-20 | 147 | 26,744 | 540 |
