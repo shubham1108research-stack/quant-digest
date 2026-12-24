@@ -120,9 +120,11 @@ def render(items: list[dict], notes: list[str]) -> str:
     hidden = 0
     if not graded:
         # nothing scored: say how many are waiting, list only what needs no
-        # score (practitioner posts, and watched authors' papers)
+        # score (practitioner posts, and watched authors' papers, less those
+        # that look like a namesake's)
         items = [it for it in items if not it.get("retired") and (
-            it.get("watchlist") or str(it.get("section")) == "4")]
+            (it.get("watchlist") and not scoring.likely_namesake(it))
+            or str(it.get("section")) == "4")]
     else:
         # watched-author papers survive the score threshold (you judge them),
         # BUT a watchlist match to an OFF-TOPIC paper is a false positive
@@ -132,7 +134,7 @@ def render(items: list[dict], notes: list[str]) -> str:
             if it.get("retired") or it.get("relevance_category") == "off_topic":
                 return False
             if it.get("watchlist"):
-                return True
+                return not scoring.likely_namesake(it)
             return (isinstance(it.get("rank_score"), int)
                     and it["rank_score"] >= config.MIN_SHOW_SCORE)
         kept = [it for it in items if keep(it)]

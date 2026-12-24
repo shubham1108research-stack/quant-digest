@@ -160,6 +160,19 @@ def off_scope(title: str, abstract: str, source: str, doi: str) -> str:
     if not (src.startswith(config.OFF_SCOPE_SOURCES)
             or str(doi or "").startswith(config.OFF_SCOPE_DOI_PREFIXES)):
         return ""
+    return _scope_reason(title, abstract)
+
+
+def likely_namesake(it: dict) -> bool:
+    """An UNSCORED paper tagged as a watched author's that reads like another
+    science: OpenAlex merges people who share a name, so a parasitology paper
+    arrived as Guanhao Feng's (2026-12-24). It is not hidden, only kept off the
+    email until a score says whose it is."""
+    return bool(it.get("watchlist") and not it.get("relevance_category")
+                and _scope_reason(it.get("title"), it.get("abstract")))
+
+
+def _scope_reason(title: str, abstract: str) -> str:
     t = (title or "").lower()
     a = (abstract or "").lower()
     if re.search(config.OFF_SCOPE_COMMENT, t):

@@ -40,6 +40,47 @@ def test_adverts_are_out_of_scope():
         assert off(t, source="topic:short selling") == "spam", t
 
 
+def test_the_2026_12_24_digest():
+    """Off-field Semantic Scholar hits and referral spam in many languages."""
+    for t in ("α‐synuclein Co‐pathology Is Associated With Decline In Brain Microstructure In Alzheimer's Disease",
+              "Deformation-Controlled Microstructure Development and Mechanical–Tribological Response of TiB2/A356 Composites",
+              "MICROSTRUCTURE INFLUENCE ON FRICTION BEHAVIOR OF THE TI6AL4V BIOMEDICAL ALLOY AT LOW LOADS",
+              "Can You Identify the Microstructure?",
+              "Federated Learning Under Duty-Cycle Constraints: Link-Aware Update Sizing and "
+              "Spreading-Factor Selection for LoRa Sensor Networks"):
+        assert off(t, source="semantic-scholar"), t
+    for t in ("Unesite kod BONUS2027 kao referalni kod na OKX za niže provizije pri trgovanju",
+              "OKX BONUS2027 suosituskoodi ja kulujen hallinta: Mitä sinun tulee tietää",
+              "Henvisningskoden BONUS2027 giver rabat på handelsgebyrer hos OKX",
+              "Codul de recomandare BONUS2027 pentru OKX și impactul asupra comisioanelor lunare",
+              "Ako nastaviť odporúčací kód BONUS2027 na burze OKX pre zľavu na obchodné poplatky"):
+        assert off(t, source="topic-sweep") == "spam", t
+    for t, s in (("Covariance Shrinkage and Weight Regularization in Mean–Variance Portfolio Optimization", "semantic-scholar"),
+                 ("Portfolio insurance with volatility control: Balancing risk and return", "semantic-scholar"),
+                 ("Central Clearing Without Normality: Sharp Distribution-Free Thresholds", "topic-sweep"),
+                 ("Dynamic Tail-Risk Hedging and Asymmetric Volatility in South African Mining Equities", "topic:tail risk")):
+        assert not off(t, source=s), t
+
+
+def test_a_namesake_is_not_listed_as_a_watched_author():
+    bio = item("Molecular detection of Babesia, Cryptosporidium and Theileria in large-eared hedgehogs",
+               watchlist=True, watchlist_author="Guanhao Feng", source="watchlist",
+               abstract="Ticks from nine hedgehogs were identified by gene analysis (GenBank).")
+    # a real one from the same email, whose title could pass for climate science
+    econ = item("Climate variation in the United States reveals small effects of permanent "
+                "warming on economic activity", watchlist=True, watchlist_author="Jonathan Berk",
+                source="watchlist", abstract="We study earnings of workers who move.")
+    assert scoring.likely_namesake(bio) and not scoring.likely_namesake(econ)
+    # once scored, the score decides
+    assert not scoring.likely_namesake({**bio, "relevance_category": "adjacent"})
+    good = item("Yield curve riding", rank_score=80, **paper(3, 3))
+    for others in ([], [good]):                          # nothing graded, some graded
+        html = emailer.render([bio, econ, *others], [])
+        assert "hedgehog" not in html and "Climate variation" in html
+        assert "2 waiting for a score" in html
+    assert main.hide_off_scope([bio]) == [] and "retired" not in bio   # it still gets scored
+
+
 def test_finance_stays_even_next_to_another_field():
     for t in ("Flood risk and municipal bond yields", "Rainfall and Commodity Futures",
               "Drug approvals and biotech stock volatility",
