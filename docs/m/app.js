@@ -1,4 +1,4 @@
-// The phone app. Five tabs (Today, Search, Ask, Saved, More), each its own
+// The phone app. Six tabs (Today, Search, Ask, CV, Saved, More), each its own
 // scroll container so a tab keeps its place; a paper view that slides in and
 // swipes back; saved papers kept on the phone so they open offline.
 //
@@ -539,16 +539,17 @@
       .then(function () {
         var sig = JSON.stringify([CIDX.notes.map(function (n) { return n.id; }), CIDX.queue.map(function (x) { return x.id + x.status; }), CIDX.cands.length, !!CIDX.err]);
         // redraw only when something changed, and never under the user's typing
-        var ta = $('askq'), typing = ta && document.activeElement === ta && ta.value;
-        if (TAB === 'ask' && sig !== CSIG && !typing) {
-          var had = ta && document.activeElement === ta;
-          CSIG = sig; renderTab('ask');
-          if (had && $('askq')) $('askq').focus();
+        var box = document.activeElement;
+        var typing = box && /^(askq|cvtext|cvrole)$/.test(box.id) && box.value;
+        if ((TAB === 'ask' || TAB === 'cv') && sig !== CSIG && !typing) {
+          var hadAsk = box && box.id === 'askq';
+          CSIG = sig; renderTab(TAB);
+          if (hadAsk && $('askq')) $('askq').focus();
         }
         // while a request runs in the background, look again every minute
         clearTimeout(CPOLL);
         if (busy(CIDX.queue)) CPOLL = setTimeout(function () {
-          if (TAB === 'ask' && !document.hidden) loadCouncil(true); else CSTALE = true;
+          if ((TAB === 'ask' || TAB === 'cv') && !document.hidden) loadCouncil(true); else CSTALE = true;
         }, 60000);
       });
   }
@@ -609,17 +610,8 @@
     loadCouncil();
     var C = CIDX || { loading: true, notes: [], queue: [], cands: [] };
     if (C.err) html += '<div class="note">Could not load answers (' + esc(C.err) + ').</div>';
-    var waiting = C.queue.filter(function (r) { return r.status === 'queued' || r.status === 'running'; });
-    if (waiting.length) {
-      html += '<div class="sec">Running in the background</div>' +
-        (C.keys && !C.keys.length ? '<div class="note">No background routine is set up yet, so these wait until one is (More › Background routine key).</div>' : '') +
-        waiting.map(function (r) {
-        return '<div class="card"><div class="q"><span class="tag">' + (r.status === 'running' ? 'running now' : 'queued') + '</span>' +
-          '<span class="tag">' + esc(BG_LABEL[r.mode] || 'Council') + '</span>' + esc(r.question) + '</div>' +
-          '<div class="m">' + esc(String(r.at || '').slice(0, 16).replace('T', ' ')) + '</div>' +
-          '<div class="acts2"><button class="btn small danger" data-cdrop="' + esc(r.id) + '">Remove</button></div></div>';
-      }).join('');
-    }
+    var notes = C.notes.filter(function (n) { return !isCv(n); });      // CV reviews have their own tab
+    html += waitingCards(C, C.queue.filter(function (r) { return !isCv(r); }));
     if (C.cands.length) {
       html += '<div class="sec">Suggested papers from outside (' + C.cands.length + ')</div>' + C.cands.map(function (x) {
         var url = x.url || (/^doi:/i.test(x.id) ? 'https://doi.org/' + x.id.replace(/^doi:/i, '') : 'https://arxiv.org/abs/' + x.id.replace(/^arxiv:/i, ''));
@@ -630,15 +622,31 @@
           '<button class="btn small" data-cdismiss="' + esc(x.id) + '">Dismiss</button></div></div>';
       }).join('');
     }
-    html += '<div class="sec">Answers' + (C.notes.length ? ' (' + C.notes.length + ')' : '') + '</div>';
+    html += '<div class="sec">Answers' + (notes.length ? ' (' + notes.length + ')' : '') + '</div>';
     if (C.loading) html += '<div class="note"><span class="spin"></span>Loading…</div>';
-    else if (!C.notes.length) html += '<div class="note">None yet. Background answers and councils are saved here.</div>';
-    else html += C.notes.map(function (n) {
+    else if (!notes.length) html += '<div class="note">None yet. Background answers and councils are saved here.</div>';
+    else html += noteCards(notes);
+    return html + '<div class="foot">Nothing on this tab calls an AI model from the site. Answers come from your Claude plan.</div>';
+  }
+  var isCv = function (r) { return r.mode === 'cvreview' || r.mode === 'cvprep'; };
+  function waitingCards(C, queue) {
+    var waiting = queue.filter(function (r) { return r.status === 'queued' || r.status === 'running'; });
+    if (!waiting.length) return '';
+    return '<div class="sec">Running in the background</div>' +
+      (C.keys && !C.keys.length ? '<div class="note">No background routine is set up yet, so these wait until one is (More › Background routine key).</div>' : '') +
+      waiting.map(function (r) {
+        return '<div class="card"><div class="q"><span class="tag">' + (r.status === 'running' ? 'running now' : 'queued') + '</span>' +
+          '<span class="tag">' + esc(BG_LABEL[r.mode] || 'Council') + '</span>' + esc(r.question) + '</div>' +
+          '<div class="m">' + esc(String(r.at || '').slice(0, 16).replace('T', ' ')) + '</div>' +
+          '<div class="acts2"><button class="btn small danger" data-cdrop="' + esc(r.id) + '">Remove</button></div></div>';
+      }).join('');
+  }
+  function noteCards(notes) {
+    return notes.map(function (n) {
       return '<details class="card" data-cid="' + esc(n.id) + '"><summary><div class="q"><span class="tag">' + esc(BG_LABEL[n.mode] || 'Council') + '</span>' + esc(n.question) + '</div>' +
         '<div class="m">' + esc(String(n.at || '').slice(0, 16).replace('T', ' ')) + (n.thread_id === THREAD ? ' · asked on the phone' : '') + '</div></summary>' +
         '<div class="cbody">' + (CFULL[n.id] ? noteBody(CFULL[n.id]) : '<div class="note"><span class="spin"></span>Loading…</div>') + '</div></details>';
     }).join('');
-    return html + '<div class="foot">Nothing on this tab calls an AI model from the site. Answers come from your Claude plan.</div>';
   }
   // Answers are Markdown from the routine: shown formatted, with links, by
   // /m/answer.js (escapes first, keeps only http(s) links). Plain text if that
@@ -661,6 +669,119 @@
       '<div class="acts2 dls"><span class="m" style="flex:1 0 100%">' + (n.cited_uids || []).length + ' papers cited' + (window.QDAnswer ? ' · save a copy:' : '') + '</span>' +
       (window.QDAnswer ? dl('pdf', 'PDF') + dl('md', '.md') + dl('html', 'HTML') : '') + '<span style="flex:1"></span>' +
       '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
+  }
+
+  // ------------------------------------------------------------- CV
+  // A senior quant researcher reviews a CV, or prepares someone for interviews
+  // from it, through the same private queue as Ask (.claude/commands/cv-review.md
+  // and cv-prep.md). The same request the desktop site's CV tab sends.
+  //
+  // A CV is personal data: a PDF is read HERE, only its text is sent, and
+  // nothing of it is kept on the phone (no localStorage, unlike the Ask draft).
+  var CV_ROLES = ['Macro / systematic quantitative researcher at a hedge fund',
+    'Systematic macro / CTA quant researcher', 'Systematic equity / factor quant researcher',
+    'Quant researcher at a multi-strategy fund', 'Quant researcher at an asset manager',
+    'Quant strategist at a bank'];
+  var CV_MIN = 200, CV_MAX = 40000;      // functions/_lib/council.js enforces the same
+  var CV = { text: '', label: '', task: 'cvreview', persp: 'own', role: CV_ROLES[0], info: '', stat: null };
+  // pdf.js, the version the desktop site uses, in its build for older browsers:
+  // the standard one needs iOS 17.4.
+  var PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/legacy/build/';
+  var pdfjsLib = null;
+  function loadPdfJs() {
+    if (!pdfjsLib) pdfjsLib = import(PDFJS + 'pdf.min.mjs').then(function (m) {
+      m.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; return m;
+    }).catch(function (e) { pdfjsLib = null; throw e; });
+    return pdfjsLib;
+  }
+  // Text by line: pdf.js gives positions, so a change of height is a new line.
+  function pdfLines(items) {
+    var lines = [], cur = '', last = null;
+    items.forEach(function (it) {
+      var y = (it.transform && it.transform[5]) || 0;
+      if (last !== null && Math.abs(y - last) > 3) { if (cur.trim()) lines.push(cur.trim()); cur = ''; }
+      cur += (it.str || '') + (it.hasEOL ? ' ' : ''); last = y;
+    });
+    if (cur.trim()) lines.push(cur.trim());
+    return lines;
+  }
+  function cvPdfText(file) {
+    return Promise.all([loadPdfJs(), file.arrayBuffer()]).then(function (r) {
+      return r[0].getDocument({ data: r[1] }).promise;
+    }).then(function (doc) {
+      var pages = [], n = Math.min(doc.numPages, 8), step = function (p) {
+        if (p > n) return pages.join('\n\n').trim();
+        return doc.getPage(p).then(function (pg) { return pg.getTextContent(); }).then(function (c) {
+          pages.push(pdfLines(c.items).join('\n')); return step(p + 1);
+        });
+      };
+      return step(1);
+    });
+  }
+  function cvKeep() {
+    if ($('cvtext')) CV.text = $('cvtext').value;
+    if ($('cvrole')) CV.role = $('cvrole').value;
+  }
+  function cvRead(file) {
+    if (!file) return;
+    cvKeep(); CV.label = file.name; CV.stat = null; CV.info = 'Reading ' + file.name + '…'; renderTab('cv');
+    var isPdf = /pdf$/i.test(file.name) || file.type === 'application/pdf';
+    (isPdf ? cvPdfText(file) : file.text()).then(function (t) {
+      CV.text = String(t).trim();
+      CV.info = CV.text.length < CV_MIN
+        ? file.name + ': almost no text found. If it is a scan, paste the text instead.'
+        : file.name + ' · ' + fmtN(CV.text.length) + ' characters read on your phone';
+    }).catch(function (e) {
+      CV.info = 'Could not read ' + file.name + ' (' + String((e && e.message) || e).slice(0, 100) + '). Paste the text instead.';
+    }).then(function () { renderTab('cv'); });
+  }
+  function setCvStat(kind, text) { CV.stat = { kind: kind, text: text }; renderTab('cv'); }
+  function cvSend() {
+    cvKeep();
+    var text = CV.text.trim();
+    if (text.length < CV_MIN) { setCvStat('err', 'Choose a PDF or paste the CV text first.'); return; }
+    if (text.length > CV_MAX) { setCvStat('err', 'That is over ' + CV_MAX / 1000 + 'K characters. Trim it to the CV itself.'); return; }
+    CV.sending = true; setCvStat('busy', 'Sending it to the queue…');
+    api('/api/council', { json: { mode: CV.task, cv_text: text, perspective: CV.persp, target_role: String(CV.role || '').trim(),
+      label: CV.label, thread_id: 'cv' }, timeout: 20000 }).then(function (j) {
+      if (!j || !j.id) throw new Error('the server did not confirm it');
+      CV.text = ''; CV.label = ''; CV.info = ''; CV.sending = false;
+      if (j.started) setCvStat('ok', 'Started: Claude is working on it now. It appears below in a few minutes; you can close the app.');
+      else setCvStat('warn', 'Queued, but Claude was not started (' + (j.start_note || 'unknown reason') + '). The hourly run will pick it up.');
+      loadCouncil(true);
+    }).catch(function (e) {
+      CV.sending = false;
+      setCvStat('err', 'Not sent: ' + errMsg(e) + (e && e.status ? ' (HTTP ' + e.status + ')' : ''));
+    });
+  }
+  function viewCv() {
+    var prep = CV.task === 'cvprep';
+    loadCouncil();
+    var C = CIDX || { loading: true, notes: [], queue: [] }, notes = C.notes.filter(isCv);
+    var roles = CV_ROLES.indexOf(CV.role) < 0 ? [CV.role].concat(CV_ROLES) : CV_ROLES;
+    return segBar([['cvreview', 'Review'], ['cvprep', 'Interview prep']], CV.task, 'cvt') +
+      (prep ? '' : segBar([['own', 'My CV'], ['candidate', 'A candidate’s CV']], CV.persp, 'cvp')) +
+      '<label class="picker">Role<select id="cvrole">' + roles.map(function (r) {
+        return '<option' + (r === CV.role ? ' selected' : '') + '>' + esc(r) + '</option>';
+      }).join('') + '</select></label>' +
+      '<div class="btns" style="padding-top:14px"><label class="btn">Choose a PDF' +
+      '<input type="file" id="cvfile" accept=".pdf,application/pdf,.txt,text/plain" class="filein"></label></div>' +
+      (CV.info ? '<div class="hint" role="status">' + esc(CV.info) + '</div>' : '') +
+      '<label class="field"><textarea id="cvtext" rows="5" placeholder="Or paste the CV text here" aria-label="CV text">' + esc(CV.text) + '</textarea></label>' +
+      '<div class="btns"><button class="btn primary" data-act="cvsend"' + (CV.sending ? ' disabled' : '') + '>' +
+      (prep ? 'Prepare in background' : 'Review in background') + '</button></div>' +
+      '<div class="hint">' + (prep
+        ? 'The questions a panel will ask about this CV and role, and what to read before you go.'
+        : 'A score out of 100, the red flags, rewrites and the top three changes.') +
+      ' It runs on your Claude plan. The PDF stays on your phone; only its text is sent, and it is deleted once the answer is written.</div>' +
+      (CV.stat ? '<div class="bgstat ' + CV.stat.kind + '" role="status" aria-live="polite">' +
+        (CV.stat.kind === 'busy' ? '<span class="spin"></span>' : '') + esc(CV.stat.text) + '</div>' : '') +
+      (ON_PREVIEW ? '<div class="note bad">You are on a preview link (' + esc(location.hostname) + '), where this cannot work. Open ' + MAIN_HOST + '.</div>' : '') +
+      (C.err ? '<div class="note">Could not load earlier reviews (' + esc(C.err) + ').</div>' : '') +
+      waitingCards(C, C.queue.filter(isCv)) +
+      '<div class="sec">Reviews and prep' + (notes.length ? ' (' + notes.length + ')' : '') + '</div>' +
+      (C.loading ? '<div class="note"><span class="spin"></span>Loading…</div>'
+        : notes.length ? noteCards(notes) : '<div class="note">None yet. They are kept here until you delete them.</div>');
   }
 
   // ------------------------------------------------------------- Saved
@@ -850,8 +971,8 @@
   var ENTERED_PAPER_IN_APP = false;
 
   // ------------------------------------------------------------- tabs, routing
-  var TITLES = { today: 'Today', search: 'Search', ask: 'Ask', saved: 'Saved', more: 'More' };
-  var VIEWS = { today: viewToday, search: viewSearch, ask: viewAsk, saved: viewSaved, more: function () { return viewMore(TAB_SUB.more); } };
+  var TITLES = { today: 'Today', search: 'Search', ask: 'Ask', cv: 'CV review', saved: 'Saved', more: 'More' };
+  var VIEWS = { today: viewToday, search: viewSearch, ask: viewAsk, cv: viewCv, saved: viewSaved, more: function () { return viewMore(TAB_SUB.more); } };
   var TAB = 'today', TAB_SUB = {};
   function renderTab(t) {
     var pane = $('pane-' + t);
@@ -861,12 +982,12 @@
     pane.innerHTML = '<div class="wrap">' + VIEWS[t]() + '</div>';
     pane.scrollTop = y;
     if (keepId && $(keepId)) { var el = $(keepId); el.focus(); try { el.setSelectionRange(selS, selE); } catch (e) {} }
-    if (t === 'ask') wireAsk();
+    if (t === 'ask' || t === 'cv') wireNotes(t);
   }
-  function wireAsk() {
+  function wireNotes(t) {
     var q = $('askq');
     if (q) q.oninput = function () { DRAFT = q.value; store.set('qd_m_draft', DRAFT); };
-    Array.prototype.forEach.call(document.querySelectorAll('#pane-ask details[data-cid]'), function (d) {
+    Array.prototype.forEach.call(document.querySelectorAll('#pane-' + t + ' details[data-cid]'), function (d) {
       d.ontoggle = function () {
         var id = d.getAttribute('data-cid');
         if (!d.open || CFULL[id]) return;
@@ -949,6 +1070,8 @@
       var ta = $('askq'); if (ta) { DRAFT = ta.value; store.set('qd_m_draft', DRAFT); }
       ASK_MODE = el.getAttribute('data-mode'); store.set('qd_m_askmode', ASK_MODE); renderTab('ask'); return;
     }
+    if ((el = t.closest('[data-cvt]'))) { cvKeep(); CV.task = el.getAttribute('data-cvt'); renderTab('cv'); return; }
+    if ((el = t.closest('[data-cvp]'))) { cvKeep(); CV.persp = el.getAttribute('data-cvp'); renderTab('cv'); return; }
     if ((el = t.closest('[data-ssort]'))) { SAVED_SORT = el.getAttribute('data-ssort'); store.set('qd_m_savedsort', SAVED_SORT); renderTab('saved'); return; }
     if ((el = t.closest('[data-cseg]'))) { CLASSIC_SEG = el.getAttribute('data-cseg'); renderTab('more'); return; }
     if ((el = t.closest('[data-th]'))) { applyTheme(el.getAttribute('data-th')); renderTab('more'); return; }
@@ -1011,6 +1134,7 @@
       else if (a === 'bg') {
         runInBackground(q, ASK_MODE, el).then(function (ok) { if (ok) { DRAFT = ''; store.set('qd_m_draft', ''); if ($('askq')) $('askq').value = ''; } });
       }
+      else if (a === 'cvsend') cvSend();
       else if (a === 'addid') {
         var raw = $('addid').value, id = normId(raw);
         if (!id) { toast('That does not look like a DOI or an arXiv id.'); return; }
@@ -1046,8 +1170,11 @@
   document.addEventListener('change', function (ev) {
     var el = ev.target;
     if (el.hasAttribute('data-pick')) { PICK[el.getAttribute('data-pick')] = el.value; store.set('qd_m_pick', PICK); renderTab('today'); $('pane-today').scrollTop = 0; }
+    else if (el.id === 'cvfile') cvRead(el.files && el.files[0]);
+    else if (el.id === 'cvrole') CV.role = el.value;
     else if (el.hasAttribute('data-cpick')) { CLASSIC_PICK = el.value; renderTab('more'); }
   });
+  document.addEventListener('input', function (ev) { if (ev.target.id === 'cvtext') CV.text = ev.target.value; });
   document.addEventListener('submit', function (ev) {
     if (ev.target.id !== 'sform') return;
     ev.preventDefault();
@@ -1073,7 +1200,7 @@
   // Opening the app after a while away fetches a fresh feed.
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && Date.now() - FEED_AT > 30 * 60e3) loadFeed();
-    if (document.visibilityState === 'visible' && TAB === 'ask' && (CSTALE || busy(CIDX && CIDX.queue))) loadCouncil(true);
+    if (document.visibilityState === 'visible' && (TAB === 'ask' || TAB === 'cv') && (CSTALE || busy(CIDX && CIDX.queue))) loadCouncil(true);
   });
 
   persistSaved();
