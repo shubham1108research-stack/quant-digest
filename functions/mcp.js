@@ -69,6 +69,17 @@ const TOOLS = [
     annotations: RO,
   },
   {
+    name: "get_papers",
+    title: "Get several papers",
+    description: "The abstracts of up to 20 papers in one call, for reading a scoring queue. "
+      + "Returns uid, title, venue, date, abstract and read_code (the code a score line for a "
+      + "queued paper must carry) for each, and lists the uids it does not know.",
+    inputSchema: { type: "object", properties: {
+      uids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 20 },
+    }, required: ["uids"], additionalProperties: false },
+    annotations: RO,
+  },
+  {
     name: "get_passages",
     title: "Read full-text passages",
     description: "Parsed full-text passages (section + text) of one paper, where has_fulltext "
@@ -161,6 +172,17 @@ function filterOf(a) {
   };
 }
 
+// A paper waiting for a score can be in the archive already (unscored) as well
+// as in the queue; the queue's copy carries the read code.
+async function onePaper(env, D, uid) {
+  const q = await queued(env, D, uid);
+  const i = D.rowOf.get(uid);
+  if (i == null) return q;
+  const [sums, abs] = await Promise.all([summaries(env, D, [i]), abstractOf(env, D, i)]);
+  return record(D, i, Object.assign({ summary: sums[i], abstract: abs || (q && q.abstract) || "" },
+    q && q.read_code ? { read_code: q.read_code } : {}));
+}
+
 async function callTool(name, a, env, origin) {
   // the write needs no archive, and must not fail because one is mid-deploy
   if (name === "save_council") return saveCouncil(env, a);
@@ -175,15 +197,19 @@ async function callTool(name, a, env, origin) {
       r.note ? { note: r.note } : {});
   }
   if (name === "get_paper") {
-    const uid = String(a.uid || "");
-    const i = D.rowOf.get(uid);
-    if (i == null) {
-      const q = await queued(env, D, uid);
-      if (q) return q;
-      throw new Error(`no paper with uid ${a.uid}`);
-    }
-    const [sums, abs] = await Promise.all([summaries(env, D, [i]), abstractOf(env, D, i)]);
-    return record(D, i, { summary: sums[i], abstract: abs });
+    const p = await onePaper(env, D, String(a.uid || ""));
+    if (!p) throw new Error(`no paper with uid ${a.uid}`);
+    return p;
+  }
+  if (name === "get_papers") {
+    const uids = [...new Set((Array.isArray(a.uids) ? a.uids : []).map(String))].slice(0, 20);
+    if (!uids.length) throw new Error("uids is required");
+    const got = await Promise.all(uids.map((u) => onePaper(env, D, u)));
+    return {
+      papers: got.filter(Boolean).map((p) => ({ uid: p.uid, title: p.title, venue: p.venue,
+        date: p.date, read_code: p.read_code || "", abstract: String(p.abstract || "").slice(0, 2500) })),
+      unknown: uids.filter((u, k) => !got[k]),
+    };
   }
   if (name === "get_passages") {
     const uid = String(a.uid || "");

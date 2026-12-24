@@ -93,6 +93,32 @@ class Keep:
     def close(self): pass
 
 
+def test_a_paper_that_was_not_opened_is_refused():
+    """2026-12-24: 50 of 150 papers opened, and 39 unopened ones did not say so."""
+    d = pathlib.Path(tempfile.mkdtemp())
+    con = db(a={"abstract": ABSTRACT}, b={"abstract": ABSTRACT}, c={"abstract": ABSTRACT}, e={})
+    good = claude_queue.read_code("a", ABSTRACT)
+    assert good and good != claude_queue.read_code("b", ABSTRACT) and not claude_queue.read_code("e", "")
+    line = "{}|3|c|2|2|e|3|a|trend_cta|3|AP|Momentum pays after costs."
+    (d / "l.txt").write_text("\n".join(line.format(u) for u in ("a " + good, "b", "c " + good, "e")))
+    f = d / "q-2026-12-25-01.json"
+    claude_queue.expand(d / "l.txt", f)
+    assert claude_queue.validate([str(f)]) == 0         # the good ones must still import
+    assert rescore.import_scores(con, f) == 1 and meta(con, "a")["rank_score"]
+    # refused papers with an abstract are queued again; nothing holds up "a"
+    assert {r[1] for r in claude_queue.pending(con)} == {"b", "c"}
+    assert [m["uid"] for m in scored_email.unsent(con, dt.date.today())] == ["a"]
+
+
+def test_unread_summaries_are_recognised():
+    import scoring
+    for t in ("Hedging of index futures; abstract not retrieved, scored from title.",
+              "Scored from title only: X.", "Off-topic, title only: X."):
+        assert scoring.is_title_only(t), t
+    for t in ("Momentum pays after costs.", "Tests whether a firm's title changes returns.", ""):
+        assert not scoring.is_title_only(t), t
+
+
 def test_a_bulk_rating_of_old_papers_is_not_mailed():
     con = db(a={"scored_on": "2026-12-24", "rank_score": 80})
     con.execute("UPDATE items SET first_seen='2026-06-01'")

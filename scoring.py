@@ -194,13 +194,17 @@ def off_scope(title: str, abstract: str, source: str, doi: str) -> str:
     return ""
 
 
-_TITLE_ONLY = re.compile(r"\btitle (?:only|alone)\b", re.I)
+_TITLE_ONLY = re.compile(
+    r"\btitle (?:only|alone)\b|\b(?:scored|rated|judged) from (?:the |its )?title\b"
+    r"|\babstract (?:was )?not (?:retrieved|available|found|read)\b", re.I)
 
 
 def is_title_only(summary: str) -> bool:
     """The scorer says it never read the abstract ("Scored from title only:
-    ...", "Off-topic, title only: ..."). On 2026-12-22 that was all 220 papers,
-    though the archive held their abstracts."""
+    ...", "abstract not retrieved, scored from title"). On 2026-12-22 that was
+    all 220 papers, though the archive held their abstracts. A scorer does not
+    always say so, which is why new scores also carry a read code (see
+    claude_queue.read_code)."""
     return bool(_TITLE_ONLY.search(str(summary or "")))
 
 

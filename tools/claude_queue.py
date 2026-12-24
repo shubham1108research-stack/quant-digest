@@ -30,6 +30,7 @@ connector's get_paper if attached, else OpenAlex/arXiv by DOI or id).
 
 import argparse
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -41,7 +42,8 @@ sys.path.insert(0, str(ROOT))
 import config  # noqa: E402
 
 # Compact line format used for the first 10,890 Claude scores, keyed by uid:
-#   uid|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+#   uid read_code|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+# (read_code came later: see read_code() below; without it the import refuses)
 CAT = {"c": "core_fit", "a": "adjacent", "o": "off_topic"}
 NOV = {"t": "theory", "m": "method", "e": "empirical", "n": "none"}
 ANT = {"k": "matches_known", "a": "ambiguous", "n": "no_antecedent"}
@@ -53,6 +55,7 @@ TOP = {"AP": "Asset Pricing & Factor Models", "PC": "Portfolio Construction & Op
        "MM": "Macro & Monetary", "OTH": "Other"}
 LEVEL_AXES = ("relevance", "generality", "contribution", "testability", "desk_fit")
 MAX_RECORDS = 2000
+ABSTRACT_MAX = 6000        # how much of an abstract get_paper serves
 
 
 def scorable(uid: str, title: str, m: dict, store) -> bool:
@@ -65,6 +68,18 @@ def scorable(uid: str, title: str, m: dict, store) -> bool:
         return False        # looked up once already, and only the title was found
     return bool(str(uid).startswith(("doi:", "arxiv:"))
                 or (m.get("doi") or "").strip() or (m.get("arxiv_id") or "").strip())
+
+
+def read_code(uid: str, abstract: str) -> str:
+    """Proof that a scorer opened the paper: it comes back from get_paper beside
+    the abstract, goes into the score line, and the importer checks it.
+
+    Asking the routine to say when it scored from a title did not work. On
+    2026-12-24 it opened 50 of 150 papers, 149 of which had an abstract waiting;
+    61 of the other 100 were marked, and 39 were not. '' when there is nothing
+    to read."""
+    text = (abstract or "").strip()[:ABSTRACT_MAX]
+    return hashlib.sha256(f"{uid}\n{text}".encode()).hexdigest()[:6] if text else ""
 
 
 def pending(con) -> list:
@@ -160,10 +175,11 @@ def expand(lines_path: pathlib.Path, out: pathlib.Path) -> int:
         if len(parts) != 12:
             sys.exit(f"line {n}: expected 12 '|' fields, got {len(parts)}")
         uid, rel, cat, gen, con, nov, tst, ant, sl, df, top, summ = parts
+        uid, _, code = uid.strip().partition(" ")       # "uid read_code"
         lv = lambda x: {"level": int(x), "why": ""}           # noqa: E731
         try:
             recs.append({
-                "i": len(recs), "uid": uid.strip(),
+                "i": len(recs), "uid": uid, "read": code.strip(),
                 "relevance": lv(rel), "relevance_category": CAT[cat],
                 "generality": lv(gen),
                 "contribution": {"level": int(con), "why": "", "provisional": True},
@@ -227,6 +243,9 @@ def validate(paths) -> int:
             bad.append(f"llm._parse accepted {len(parsed)} of {len(arr)} records")
         for b in bad[:20]:
             print(f"{p}: {b}")
+        unread = sum(1 for o in arr if isinstance(o, dict) and o.get("read") == "")
+        if unread:      # the import leaves these out, so not an error here
+            print(f"{p}: {unread} of {len(arr)} have no read code and will be refused")
         if bad:
             problems += 1
         else:

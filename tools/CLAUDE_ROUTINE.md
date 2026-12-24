@@ -56,21 +56,23 @@ You are scoring new papers for the Quant Digest archive in this repository.
 3. Print the rubric with `python tools/claude_queue.py rubric` and follow it exactly. It is the
    same prompt the API scorer used, and the 10,890 earlier Claude scores followed it too.
 
-4. For each paper, get its abstract, in this order:
-   a. If the quant-digest connector is available, use get_paper(uid) and read "abstract".
-   b. Else, if the uid starts with "arxiv:", use the arXiv API (export.arxiv.org/api/query?id_list=...).
-   c. Else, if it has a doi, use OpenAlex (api.openalex.org/works/doi:<doi>) and rebuild the
-      abstract from abstract_inverted_index.
-   d. Else, read the url's page description.
-   e. If none of these works, leave the paper out of your file and count it in step 7.
-      Never score from the title alone: the import refuses any record whose summary says
-      it was "scored from title only", and the paper comes back in a later queue.
-      If the connector fails for the whole batch, stop and say so instead of going on.
+4. Open every paper before you score it. The archive already holds nearly every abstract, and
+   the shell has no network, so use the quant-digest connector:
+   a. get_papers(uids) returns the abstracts of 20 papers a call: 150 papers take 8 calls.
+      get_paper(uid) does one. Each paper comes with a "read_code"; step 5 needs it.
+      Open the obvious adverts and off-topic papers too. They cost nothing extra in a batch.
+   b. If a paper comes back with no abstract, leave it out of your file and count it in
+      step 7. Never score from the title alone. Leaving a paper out holds nothing up: the
+      others are imported and mailed, and it comes back in a later queue.
+   c. If the connector fails for the whole batch, stop and say so instead of going on.
    Keep abstracts in memory only. Never write them to a file in the repository.
 
 5. Score in batches of 40. For each batch, write one line per paper in this format, where the
    fields are separated by "|" and the summary comes last:
-     uid|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+     uid read_code|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+     - uid read_code: the uid, one space, and the read_code the connector returned with the
+       abstract. The import checks it and refuses a paper whose code is missing or wrong.
+       Never guess one.
      - rel, gen, con, test and desk are 0-3. desk is desk_fit: fit to a systematic macro / CTA
        desk.
      - cat: c (core_fit), a (adjacent) or o (off_topic).
@@ -102,7 +104,7 @@ You are scoring new papers for the Quant Digest archive in this repository.
 
 - **Actions → Import Claude Scores**: one run per push. It shows `[import] ... N written`, then
   dispatches **Semantic Index**, which redeploys the site.
-- A paper rated from its title alone is refused ("rated from its title -- refused") and
+- A paper rated from its title alone is refused ("paper not opened -- refused") and
   goes back in the queue once the archive has its abstract.
 - A file that fails validation is left out and turns the run red. The other files still import.
 - To score with the API again, set the repo variable `DIGEST_LLM_SCORING=on`.

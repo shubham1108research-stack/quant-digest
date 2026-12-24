@@ -36,6 +36,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import config  # noqa: E402
 import llm     # noqa: E402
 import scoring  # noqa: E402
+from tools import claude_queue  # noqa: E402
 import store   # noqa: E402
 
 # Stamped alongside the scores so a re-score is RESUMABLE. Without it --force
@@ -100,6 +101,7 @@ def import_scores(con, path) -> int:
     raw = pathlib.Path(path).read_text(encoding="utf-8")
     arr = json.loads(raw)
     uid_of = {int(o["i"]): o["uid"] for o in arr}
+    code_of = {o["uid"]: o["read"] for o in arr if "read" in o}
     parsed = llm._parse(raw)
     written = skipped = 0
     why = collections.Counter()
@@ -112,7 +114,11 @@ def import_scores(con, path) -> int:
             continue
         it = json.loads(row[0] or "{}")
         cleared = it.get("unscored_title_only")
-        title_only = scoring.is_title_only(s.get("summary"))
+        # A file from claude_queue.expand carries a read code per paper; other
+        # files have no "read" key and are judged by their summaries alone.
+        title_only = scoring.is_title_only(s.get("summary")) or (
+            uid in code_of and (not code_of[uid] or code_of[uid]
+                                != claude_queue.read_code(uid, it.get("abstract"))))
         if cleared and (not file_day or file_day <= str(cleared)):
             # tools/unscore_title_only.py cleared a title-only score here; a
             # file from that day or before holds the same stale score, and the
@@ -124,7 +130,7 @@ def import_scores(con, path) -> int:
             # 220 were like this while the archive held their abstracts. The
             # paper stays unscored; claude_queue.release puts it back in the
             # queue, or it waits there until an abstract turns up.
-            why["rated from its title -- refused"] += 1
+            why["paper not opened -- refused"] += 1
             it["unscored_title_only"] = file_day or dt.date.today().isoformat()
             con.execute("UPDATE items SET meta=? WHERE uid=?",
                         (json.dumps(it, default=str), uid))
