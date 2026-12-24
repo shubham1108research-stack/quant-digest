@@ -123,6 +123,26 @@ jobs:
         if: ${{ steps.valid.outputs.good != '' }}
         run: python tools/rescore.py --import-scores ${{ steps.valid.outputs.good }} | tee import.log
 
+      # The scores say which of these papers are not finance at all. Without
+      # this they stayed on the site until the next digest run.
+      - name: Hide papers rated off-topic
+        if: ${{ steps.valid.outputs.good != '' }}
+        continue-on-error: true
+        run: python tools/prune.py
+
+      # The day's email: only papers that now have a score. The scheduled run
+      # is the backstop, and says so if no scores came in all day. Before the
+      # store step, so "already mailed" is saved with everything else.
+      - name: Email the newly scored papers
+        id: mail
+        if: ${{ steps.valid.outputs.good != '' }}
+        continue-on-error: true
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          DIGEST_RECIPIENT: ${{ secrets.DIGEST_RECIPIENT }}
+        run: python tools/scored_email.py ${{ github.event_name == 'schedule' && '--backstop' || '' }}
+
       - name: Store state.db
         if: ${{ steps.valid.outputs.good != '' }}
         env:
@@ -145,6 +165,12 @@ jobs:
           else
             echo "nothing new written; no redeploy"
           fi
+
+      - name: Fail if the email did not go out
+        if: ${{ steps.mail.outcome == 'failure' }}
+        run: |
+          echo "Scores were imported, but the email failed: check GMAIL_APP_PASSWORD."
+          exit 1
 
       - name: Fail on invalid files
         if: ${{ steps.valid.outputs.bad != '' }}

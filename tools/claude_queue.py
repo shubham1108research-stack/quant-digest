@@ -22,6 +22,7 @@ docs/ft/ are gitignored. The routine fetches each abstract itself (the /mcp
 connector's get_paper if attached, else OpenAlex/arXiv by DOI or id).
 
     python tools/claude_queue.py export [--out queue/pending.json] [--limit 400]
+    python tools/claude_queue.py release DIR            # free papers stuck behind old files
     python tools/claude_queue.py rubric                 # print the scoring prompt
     python tools/claude_queue.py expand LINES.txt OUT.json   # compact -> rubric JSON
     python tools/claude_queue.py validate FILE.json [...]    # exit 1 on any problem
@@ -31,6 +32,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -59,6 +61,8 @@ def scorable(uid: str, title: str, m: dict, store) -> bool:
     abstract = (m.get("abstract") or "").strip()
     if abstract and not store.is_junk_abstract(abstract, title or ""):
         return True
+    if m.get("unscored_title_only"):
+        return False        # looked up once already, and only the title was found
     return bool(str(uid).startswith(("doi:", "arxiv:"))
                 or (m.get("doi") or "").strip() or (m.get("arxiv_id") or "").strip())
 
@@ -117,6 +121,33 @@ def export(out: pathlib.Path, limit: int) -> int:
     }, ensure_ascii=False, indent=0), encoding="utf-8")
     print(f"[queue] {len(rows)} unscored papers; wrote {len(items)} to {out}", flush=True)
     return len(items)
+
+
+def release(scores_dir: pathlib.Path, waiting: set, today: str) -> int:
+    """Take papers the archive still lists as unscored out of OLD score files.
+
+    The routine skips any uid it finds in claude_scores/*.json, and the importer
+    refuses a score that was given from a title alone. Between them such a paper
+    was stuck for good: 156 of the 306 in the queue on 2026-12-23. Dropping its
+    old record lets the routine rate it again. Git keeps the old version.
+
+    Files dated today are left alone: their import may still be on its way."""
+    freed = set()
+    for p in sorted(scores_dir.glob("*.json")):
+        day = re.search(r"\d{4}-\d{2}-\d{2}", p.name)
+        if not day or day.group(0) >= today:
+            continue
+        recs = json.loads(p.read_text(encoding="utf-8"))
+        keep = [o for o in recs if o.get("uid") not in waiting]
+        if len(keep) == len(recs):
+            continue
+        freed |= {o.get("uid") for o in recs} & waiting
+        if keep:
+            p.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+        else:
+            p.unlink()                      # validate() refuses an empty file
+    print(f"[queue] released {len(freed)} papers stuck behind an old score file", flush=True)
+    return len(freed)
 
 
 def expand(lines_path: pathlib.Path, out: pathlib.Path) -> int:
@@ -209,6 +240,8 @@ def main():
     e = sub.add_parser("export")
     e.add_argument("--out", default="queue/pending.json")
     e.add_argument("--limit", type=int, default=400)
+    r = sub.add_parser("release")
+    r.add_argument("dir", help="claude_scores/ in a checkout of the claude-scores branch")
     sub.add_parser("rubric")
     x = sub.add_parser("expand")
     x.add_argument("lines"); x.add_argument("out")
@@ -217,6 +250,13 @@ def main():
     a = ap.parse_args()
     if a.cmd == "export":
         export(pathlib.Path(a.out), a.limit)
+    elif a.cmd == "release":
+        import store
+        con = store.connect()
+        waiting = {r[1] for r in pending(con)}
+        con.close()
+        release(pathlib.Path(a.dir), waiting,
+                datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     elif a.cmd == "rubric":
         import llm
         sys.stdout.reconfigure(encoding="utf-8")

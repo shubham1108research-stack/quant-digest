@@ -35,12 +35,46 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
+import config    # noqa: E402
 import scoring   # noqa: E402
 import store     # noqa: E402
 
 
 def log(m):
     print(m, flush=True)
+
+
+OFF_TOPIC_FEEDS = ("inbox:publish.ssrn", "EconStor", "semantic-scholar", "watchlist")
+
+
+def protected(d) -> bool:
+    """Chosen by hand, so never retired. A watched author's paper counts as
+    chosen unless it was rated off_topic: that is a namesake, not the author
+    (emailer.render has always dropped those)."""
+    return bool(d.get("classic") or d.get("added_on_request")
+                or (d.get("watchlist") and d.get("relevance_category") != "off_topic"))
+
+
+def check_rules(con) -> collections.Counter:
+    """What the pre-scoring filter (scoring.off_scope) would have done to papers
+    that were scored anyway. Dropping core_fit papers is the error to look for."""
+    n = collections.Counter()
+    for title, meta in con.execute("SELECT title, meta FROM items"):
+        try:
+            d = json.loads(meta)
+        except Exception:                                # noqa: BLE001
+            continue
+        src = str(d.get("source") or "")
+        if d.get("rank_score") is None or scoring.is_title_only(d.get("summary")) or not (
+                src.startswith(config.OFF_SCOPE_SOURCES)):
+            continue
+        cat = d.get("relevance_category")
+        n[(cat, "all")] += 1
+        why = scoring.off_scope(title, d.get("abstract"), src, d.get("doi"))
+        if why:
+            n[(cat, "dropped")] += 1
+            n[(cat, "dropped: " + why)] += 1
+    return n
 
 
 def reason_for(title, d, horizon):
@@ -69,6 +103,17 @@ def reason_for(title, d, horizon):
     indiscriminate = src.startswith(("SSRN", "topic:", "topic-sweep"))
     if indiscriminate and d.get("relevance_category") == "off_topic":
         return "off_topic_indiscriminate_source"
+    # The other feeds that select on nothing. SSRN's own mailing covers every
+    # SSRN network: the backfill of 2026-12-20 brought 8,984 papers, 4,803 of
+    # them rated off_topic -- cancer imaging, wastewater, rail fatigue -- and
+    # every one stayed on the site, because this rule only knew the names above.
+    # "watchlist" is OpenAlex's pull by author id, where a namesake's veterinary
+    # paper arrives as a watched author's. Here desk_fit must be 0 as well, and
+    # a verdict given from the title alone does not count.
+    if (src.startswith(OFF_TOPIC_FEEDS) and d.get("relevance_category") == "off_topic"
+            and not (d.get("desk_fit") or 0)
+            and not scoring.is_title_only(d.get("summary"))):
+        return "off_topic_open_feed"
     # ADJACENT WITH NO DESK FIT, from the same indiscriminate sources.
     #
     # "adjacent" means finance-shaped but not this desk's subject, and desk_fit
@@ -110,8 +155,23 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--restore", nargs="?", const="*", default=None,
                     help="clear the flag (optionally for one reason only)")
+    ap.add_argument("--check-rules", action="store_true",
+                    help="count what the pre-scoring filter would have dropped "
+                         "among papers already scored; writes nothing")
     args = ap.parse_args()
     con = store.connect()
+
+    if args.check_rules:
+        for (cat, what), n in sorted(check_rules(con).items(), key=str):
+            log(f"[check] {cat or 'none':<10} {what:<32} {n:>6}")
+        old = new = 0
+        for (meta,) in con.execute("SELECT meta FROM items"):
+            d = json.loads(meta or "{}")
+            if not d.get("retired"):
+                old += (d.get("desk_fit") or 0) >= 2
+                new += scoring.implementable(d)
+        log(f"[check] for the desk: {old} live papers at desk_fit 2+, {new} implementable")
+        return
 
     if args.restore:
         n = 0
@@ -145,7 +205,7 @@ def main():
             kept += 1
             continue
         # never retire something curated by hand, whatever the classifier says
-        if d.get("classic") or d.get("watchlist") or d.get("added_on_request"):
+        if protected(d):
             kept += 1
             continue
         hits.append((uid, d, why))

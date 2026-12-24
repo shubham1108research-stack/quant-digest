@@ -1429,20 +1429,55 @@ except Exception:                                      # noqa: BLE001
 # drops 0 of 1,264 core_fit, 83 of 1,493 adjacent (mostly non-finance on
 # inspection: heart-disease classifiers, camera forensics), 279 of 667
 # off_topic. On that day's queue it removed 113 of 251 on titles alone.
-OFF_SCOPE_SOURCES = ("SSRN", "EconStor", "topic-sweep", "topic:", "semantic-scholar", "openalex")
+# "inbox:publish.ssrn" is SSRN's own mailing: it covers every SSRN network, not
+# only finance -- the 2026-12-20 backfill of 8,984 papers was 53% off_topic.
+OFF_SCOPE_SOURCES = ("SSRN", "EconStor", "topic-sweep", "topic:", "semantic-scholar", "openalex",
+                     "inbox:publish.ssrn")
 OFF_SCOPE_DOI_PREFIXES = ("10.5281/",)          # Zenodo
 # Finance, economics AND quant-methods vocabulary. A paper needs one hit in the
 # title or two in the abstract to stay. The methods terms matter: the first
 # draft without them dropped GARCH, cointegration and BSDE papers rated core_fit.
-OFF_SCOPE_FINANCE = r"financ|invest|asset|portfolio|stock|equit|bond|yield|interest rate|monetary|central bank|inflation|currenc|exchange rate|\bfx\b|commodit|futures|option|derivativ|volatil|hedg|risk premi|returns?\b|price|pricing|market|trading|trader|arbitrage|liquidity|credit|default|bank|fund|hedge fund|capital|valuation|dividend|earnings|momentum|carry|factor|anomal|macro|gdp|business cycle|recession|sovereign|treasur|debt|leverage|insur|econom|fiscal|tariff|trade war|cryptocurr|bitcoin|crypto|forecast|autoregress|garch|cointegrat|\bsdes?\b|bsde|stochastic|time.series|quantile|heavy.tail|tail risk|sharpe|value.at.risk|utility|regime|threshold|structural (?:break|change)|insider|\bsec\b|dynamic programming|mean.field|monte carlo|econometr|estimator|volatil|copula|bayesian|portf|carteira|ações|acciones|mercado|borsa|piyasa|fiyat|yatırım|kıymet|índice|ledger|backtest"
+OFF_SCOPE_FINANCE = r"financ|invest(?!ig)|asset|portfolio|stock|equit|bond|yield|interest rate|monetary|central bank|inflation|(?:\b|multi)currenc|exchange rate|\bfx\b|commodit|futures|option|derivativ|volatilit|hedg|risk premi|returns?\b|price|pricing|market|trading|trader|arbitrage|liquidity|credit|default|bank|fund|hedge fund|capital|valuation|dividend|earnings|momentum|carry|factor|anomal|macro|gdp|business cycle|recession|sovereign|treasur|debt|leverage|insur|econom|fiscal|tariff|trade war|cryptocurr|bitcoin|crypto|forecast|autoregress|garch|cointegrat|\bsdes?\b|bsde|stochastic|time.series|quantile|heavy.tail|tail risk|sharpe|value.at.risk|utility|regime|threshold|structural (?:break|change)|insider|\bsec\b|dynamic programming|mean.field|monte carlo|econometr|estimator|copula|bayesian|portf|carteira|ações|acciones|mercado|borsa|piyasa|fiyat|yatırım|kıymet|índice|ledger|backtest"
 # Other fields. Two hits, with no finance in the title and little in the abstract.
 OFF_SCOPE_OTHER_FIELD = r"patient|clinical|disease|cancer|tumou?r|nurs|hospital|medic|health care|healthcare|surgery|therap|diagnos|athlet|sport|exercise|physical activit|tourism|touris|student|teacher|school|pedagog|learner|curricul|agricultur|crop|soil|wastewater|biodivers|ecolog|software-defined|ddos|network intrusion|wireless|antenna|robot|concrete|mechanical|thermodynam|chemical|protein|gene\b|genom|cell\b|neur|psychiatr|depress|anxiety|mindfulness|covid|vaccin"
 # Finance-shaped but not quant: literacy, attitudes, education, governance.
 # Dropped only when the title also has no quant term (OFF_SCOPE_QUANT).
 OFF_SCOPE_SOFT = r"literacy|awareness|perception|attitude|intention|generation z|gen z|undergraduate|students?\b|bibliometric|systematic literature review|financial education|financial planning|financial inclusion|green banking|corporate governance|capital structure|firm profitability|csr\b|questionnaire|survey of (?:investors|respondents)|case study of"
 OFF_SCOPE_QUANT = r"return|volatil|portfolio|factor|pricing|price|option|futures|momentum|carry|arbitrage|liquidity|yield|spread|risk premi|alpha|sharpe|backtest|forecast|predict|garch|regress|stochastic|monte carlo|machine learning|neural|trading|hedg|market microstructure|order book|var\b|tail"
+# Advertising that Zenodo and the topic sweeps let in: exchange referral codes,
+# "tradelines" for sale. Matched on the title alone.
+OFF_SCOPE_SPAM = (r"referral (?:code|link)|promo(?:tion)? code|invite code|\bbonus ?20\d\d\b|"
+                  r"codice referral|\btradelines?\b|sign.?up bonus|discount code|coupon code")
+# Methods words that other sciences use as freely as finance does ("flood
+# quantiles", "a stochastic model of infection"). They keep a paper only when
+# nothing in it points at another field.
+OFF_SCOPE_METHODS = (r"factor|forecast|autoregress|stochastic|time.series|quantile|heavy.tail|"
+                     r"utility|regime|threshold|structural (?:break|change)|dynamic programming|"
+                     r"mean.field|monte carlo|estimator|copula|bayesian|option|default|anomal|"
+                     r"capital|market|econom|carry|returns?")
+# In an abstract these are as likely to be a crop yield, a chemical bond, a
+# funding statement or a biobank, so there they do not count as money either.
+OFF_SCOPE_AMBIGUOUS = r"yield|bond|fund|bank|equit|price|inflation|invest|asset|insur|debt"
+# Fields the paper is plainly about when its title says so.
+OFF_SCOPE_OTHER_TITLE = (
+    r"infect|rickettsi|bacteri|virus|viral|pathogen|cancer|carcinom|tumou?r|oncolog|patient|clinical|"
+    r"surg(?:ery|ical)|therap(?:y|ies|eutic)|disease|diabet|cardi(?:ac|o)|histopath|genom|proteom|"
+    r"\bgenes?\b|\bcells?\b|protein|enzym|molecul|catalys|alloys?\b|corrosion|polymer|nanopart|"
+    r"wastewater|ferment|sensory|flood|rainfall|hydrolog|seismic|perforated|\bwells?\b|"
+    r"battery electrode|crop|soil|livestock|veterinar|dermoscop|\bEEG\b|\bMRI\b")
 OFF_SCOPE_COMMENT = r"^(a )?(comment|reply|response|rejoinder|erratum|corrigendum|correction)( on| to)?\b"             # "A comment on ...", errata
 OFF_SCOPE_RELEASE = r"^[\w.-]+/[\w.-]+: ?v?\d"             # Zenodo software releases "owner/repo: v1.0"
 # Function words of the languages the sweeps return; a title of these with no
 # English function words AND no finance term is dropped.
 OFF_SCOPE_FOREIGN_WORDS = frozenset("de la los las del el y en para com uma não dos das ao und der die das mit für von zur auf dan yang dengan dalam pada untuk sebagai terhadap atau va ning bilan uchun estrutura practicas teoría análisis sobre".split())
+
+
+# ---- "FOR THE DESK" (scoring.implementable) --------------------------------
+# The rubric's desk_fit 2 means "relevant background ... not directly
+# applicable", so a desk list built on desk_fit >= 2 was mostly background: 8,793
+# of 38,689 Claude-rated papers. A paper is now for the desk only if someone
+# could build it: rated 3 (directly usable) and at least testable with public
+# data, or rated 2 with a sharp, cheap test (testability 3) on a core topic.
+# Pure theory never counts, nor does a score given from the title alone.
+# (desk_fit, lowest testability, needs core_fit)
+DESK_RULES = ((3, 2, False), (2, 3, True))

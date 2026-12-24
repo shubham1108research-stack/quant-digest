@@ -3,6 +3,8 @@
 
 A paper with no usable abstract and no DOI or arXiv id gives a scorer nothing
 but its title (claude_queue.scorable is False), so its score is mostly noise.
+So is a score whose own summary says it came from the title only, whatever the
+archive holds (the whole batch of 2026-12-22 was like that).
 This removes the score fields from every such paper that is still live, so it
 shows as unscored until an abstract is filled in. claude_queue.pending keeps it
 out of the scoring queue until then.
@@ -29,6 +31,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
+import scoring                                          # noqa: E402
 import store                                            # noqa: E402
 from claude_queue import scorable                       # noqa: E402
 from rescore import SCORE_FIELDS, SCORED_CHARS_KEY      # noqa: E402
@@ -47,7 +50,9 @@ def run(con, dry_run: bool) -> collections.Counter:
             m = json.loads(meta or "{}")
         except ValueError:
             continue
-        if m.get("rank_score") is None or scorable(uid, title, m, store):
+        if m.get("rank_score") is None or (
+                scorable(uid, title, m, store)
+                and not scoring.is_title_only(m.get("summary"))):
             continue
         if m.get("retired"):
             n["left: retired"] += 1

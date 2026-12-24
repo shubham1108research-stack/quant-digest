@@ -3,10 +3,14 @@ name: Research Digest
 on:
   schedule:
     # Runs DAILY: main.py does the work on the first firing of each UTC day and
-    # later ones exit in seconds. Two firings, because GitHub's schedule is
-    # best-effort: it starts runs hours late and drops some under load.
-    - cron: "30 4 * * *"     # 04:30 UTC daily -- primary
-    - cron: "30 9 * * *"     # 09:30 UTC daily -- backup if the first is dropped
+    # later ones exit in seconds. It has to finish before the Claude routine
+    # scores at 07:30 UTC, or that day's papers wait a day for a score. GitHub
+    # starts these runs hours late (04:30 started at 10:17 to 12:08 on
+    # 2026-12-20 to 23), so they are set early: at 20:00 a run seven hours late
+    # still starts at 03:00, and 01:00 covers a day when 20:00 is punctual.
+    - cron: "0 20 * * *"     # usually starts after midnight UTC
+    - cron: "0 1 * * *"      # if the one above was on time
+    - cron: "30 9 * * *"     # backup if both were dropped
   workflow_dispatch:
     inputs:
       force:
@@ -227,6 +231,25 @@ jobs:
           git add queue/pending.json
           git commit -q -m "Claude scoring queue $(date -u +%F)"
           git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" claude-queue
+
+      # A paper whose only score was refused or cleared still sits in an old
+      # file on claude-scores, and the routine skips every uid it finds there.
+      # Take those records out so it is rated again (claude_queue.release).
+      # A push made with this token does not start the import workflow.
+      - name: Free papers stuck behind an old score file
+        if: always()
+        continue-on-error: true
+        run: |
+          git fetch -q --depth=1 origin claude-scores
+          git worktree add -q --detach "$RUNNER_TEMP/scores" FETCH_HEAD
+          python tools/claude_queue.py release "$RUNNER_TEMP/scores/claude_scores"
+          cd "$RUNNER_TEMP/scores"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A claude_scores
+          if git diff --cached --quiet; then echo "none stuck"; exit 0; fi
+          git commit -q -m "Release papers for another rating $(date -u +%F)"
+          git push -q origin HEAD:claude-scores
 
       # One line per digest in DAILY.md, so the repository shows that it ran:
       # everything else it produces lives in R2. Counts only -- this repo is

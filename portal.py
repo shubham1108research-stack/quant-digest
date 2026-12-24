@@ -81,6 +81,9 @@ def _export(con) -> list[dict]:
             # touches, and how usable it is there
             "sleeves": m.get("sleeves") or [],
             "desk_fit": m.get("desk_fit"),
+            # "For the desk": could be built and tested, not only read. Decided
+            # here once, so the site, the phone and the email always agree
+            "impl": scoring.implementable(m),
             # practitioners aren't LLM-summarised -> fall back to their RSS blurb
             "summary": m.get("summary") or m.get("why") or (
                 "" if store.is_junk_abstract(m.get("abstract"),
@@ -98,7 +101,7 @@ _MOBILE_FIELDS = (
     "date", "seen", "score", "relevance_category", "relevance_posterior",
     "generality", "contribution", "contribution_provisional", "testability",
     "novelty_type", "novelty_posterior", "consensus_n", "watchlist",
-    "watchlist_author", "topic", "sleeves", "desk_fit", "summary",
+    "watchlist_author", "topic", "sleeves", "desk_fit", "impl", "summary",
 )
 
 
@@ -1214,12 +1217,13 @@ function entry(x,rank){
   ].join('')+'</div>':'';
   const watch=x.watchlist?`<span class="wtag">★ ${esc(x.watchlist_author||'watched')}</span>`:'';
   // sleeve chips: 'other' is the classifier's null answer, so showing it adds
-  // nothing. desk_fit 2+ means usable on the desk, and gets a filled chip.
+  // nothing. `impl` (scoring.implementable) means the desk could build and test
+  // it, and gets a filled chip; desk_fit 2 alone is only background reading.
   const sl=(x.sleeves||[]).filter(k=>k!=='other');
-  const fit=(x.desk_fit||0)>=2;
+  const fit=!!x.impl;
   const chips=sl.length?'<div class="sleeves">'+sl.map(k=>
     `<span class="sl${fit?' fit':''}" data-sleeve="${k}" title="Filter to ${esc(SLEEVE_LABEL[k]||k)}">${esc(SLEEVE_LABEL[k]||k)}</span>`).join('')+
-    (fit?`<span class="sl fitn" title="usable on the desk">desk ${x.desk_fit}/3</span>`:'')+'</div>':'';
+    (fit?`<span class="sl fitn" title="you could build and test this on the desk">implementable</span>`:'')+'</div>':'';
   // Subject tags sit BELOW the sleeve chips and are visually quieter, because
   // the hierarchy is real: a sleeve says which book this belongs to, a tag says
   // what it is about. Same delegated-click pattern as the sleeve chips.
@@ -1259,7 +1263,7 @@ function setTag(k){
 function sleeveFilter(rows,force){
   const s=force||SLEEVE;
   if(s==='all')return rows;
-  if(s==='fit')return rows.filter(x=>(x.desk_fit||0)>=2);
+  if(s==='fit')return rows.filter(x=>x.impl);
   return rows.filter(x=>(x.sleeves||[]).indexOf(s)>=0);
 }
 // A sleeve is worth a permanent tab once you read it daily, and worth nothing
@@ -1315,7 +1319,7 @@ function renderTagbar(){
       PINS.indexOf(k)>=0?'Unpin':'Pin as a tab'}">${PINS.indexOf(k)>=0?'✕':'+'}</span>`:'';
     return `<button class="${cls}" data-sleeve="${k}">${esc(lab)}${pin}</button>`;
   };
-  $('tagbar').innerHTML=mk('all','All',false)+mk('fit','Desk fit 2+',false)+
+  $('tagbar').innerHTML=mk('all','All',false)+mk('fit','Implementable',false)+
     SLEEVES.filter(([k])=>k!=='other').map(([k,lab])=>mk(k,lab,true)).join('');
 }
 // one delegated listener rather than one per tag, since the rail is rebuilt on
@@ -4128,8 +4132,8 @@ function renderSleeve(key){
   const shownCount=Math.min(rows.length,(archivePage+1)*ARCHIVE_PAGE_SIZE);
   const remaining=rows.length-shownCount;
   const more=remaining>0?`<button class="loadmore" id="slmore">Show ${Math.min(ARCHIVE_PAGE_SIZE,remaining)} more <span class="n">(${remaining} left)</span></button>`:'';
-  const nfit=rows.filter(x=>(x.desk_fit||0)>=2).length;
-  $('view').innerHTML=`<div class="dateline">${esc(SLEEVE_LABEL[key]||key)} <span class="n">· ${rows.length} paper${rows.length===1?'':'s'} · ${nfit} at desk fit 2+ · date-wise</span></div>`+
+  const nfit=rows.filter(x=>x.impl).length;
+  $('view').innerHTML=`<div class="dateline">${esc(SLEEVE_LABEL[key]||key)} <span class="n">· ${rows.length} paper${rows.length===1?'':'s'} · ${nfit} implementable · date-wise</span></div>`+
     (rows.length?rows.slice(0,shownCount).map(x=>entry(x)).join('')
       :'<div class="empty">Nothing labelled with this sleeve yet — the backfill is still running.</div>')+more;
   if(remaining>0)$('slmore').onclick=()=>{archivePage++;renderSleeve(key);};

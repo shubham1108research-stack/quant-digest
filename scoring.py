@@ -164,6 +164,8 @@ def off_scope(title: str, abstract: str, source: str, doi: str) -> str:
     a = (abstract or "").lower()
     if re.search(config.OFF_SCOPE_COMMENT, t):
         return "comment_note"
+    if re.search(config.OFF_SCOPE_SPAM, t):
+        return "spam"
     if re.search(config.OFF_SCOPE_RELEASE, t):
         return "software_release"
     fin_t = len(set(re.findall(config.OFF_SCOPE_FINANCE, t)))
@@ -175,12 +177,45 @@ def off_scope(title: str, abstract: str, source: str, doi: str) -> str:
         return "non_english"
     if fin_t == 0 and fin_a < 2:
         return "no_finance_terms"
+    # the title names another science, and what finance words there are would
+    # sit as well in that science ("flood quantiles", "risk factors")
+    if re.search(config.OFF_SCOPE_OTHER_TITLE, t, re.I):
+        def money(s, but):
+            return {w for w in re.findall(config.OFF_SCOPE_FINANCE, s)
+                    if not re.fullmatch(but, w)}
+        if not money(t, config.OFF_SCOPE_METHODS) and len(money(
+                a, config.OFF_SCOPE_METHODS + "|" + config.OFF_SCOPE_AMBIGUOUS)) < 3:
+            return "other_field"
     neg = len(set(re.findall(config.OFF_SCOPE_OTHER_FIELD, t + " " + a[:1500])))
     if neg >= 2 and fin_t == 0 and fin_a < 4:
         return "other_field"
     if re.search(config.OFF_SCOPE_SOFT, t) and not re.search(config.OFF_SCOPE_QUANT, t):
         return "soft_finance"
     return ""
+
+
+_TITLE_ONLY = re.compile(r"\btitle (?:only|alone)\b", re.I)
+
+
+def is_title_only(summary: str) -> bool:
+    """The scorer says it never read the abstract ("Scored from title only:
+    ...", "Off-topic, title only: ..."). On 2026-12-22 that was all 220 papers,
+    though the archive held their abstracts."""
+    return bool(_TITLE_ONLY.search(str(summary or "")))
+
+
+def implementable(m: dict) -> bool:
+    """Whether a paper belongs in "For the desk": something the desk could
+    build and test, not only read. The rule and its reasons: config.DESK_RULES."""
+    if (m.get("novelty_type") == "theory" or m.get("relevance_category") == "off_topic"
+            or is_title_only(m.get("summary"))):
+        return False
+    fit = m.get("desk_fit") or 0
+    test = m.get("testability")
+    test = (test.get("level") if isinstance(test, dict) else test) or 0
+    core = m.get("relevance_category") == "core_fit"
+    return any(fit == f and test >= t and (core or not need)
+               for f, t, need in config.DESK_RULES)
 
 
 def _label(it: dict) -> str:
