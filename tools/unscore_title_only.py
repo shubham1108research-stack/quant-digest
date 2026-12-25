@@ -5,6 +5,11 @@ A paper with no usable abstract and no DOI or arXiv id gives a scorer nothing
 but its title (claude_queue.scorable is False), so its score is mostly noise.
 So is a score whose own summary says it came from the title only, whatever the
 archive holds (the whole batch of 2026-12-22 was like that).
+A scorer does not always say so: on 2026-12-25 it opened 52 of 148 papers and
+owned up in 4 summaries. data/unread_scores.json lists the papers it scored on
+the 24th and 25th without opening them, taken from the runs' own transcripts.
+Scores imported since then carry a read code and "scored_on", so the list never
+touches them.
 This removes the score fields from every such paper that is still live, so it
 shows as unscored until an abstract is filled in. claude_queue.pending keeps it
 out of the scoring queue until then.
@@ -36,6 +41,7 @@ import store                                            # noqa: E402
 from claude_queue import scorable                       # noqa: E402
 from rescore import SCORE_FIELDS, SCORED_CHARS_KEY      # noqa: E402
 
+UNREAD = ROOT / "data" / "unread_scores.json"
 CLEAR = tuple(SCORE_FIELDS) + ("tags", SCORED_CHARS_KEY)
 
 
@@ -44,14 +50,18 @@ def run(con, dry_run: bool) -> collections.Counter:
                           "AND name='embeddings'").fetchone()
     n = collections.Counter()
     today = dt.date.today().isoformat()
+    unread = {u for day in json.loads(UNREAD.read_text(encoding="utf-8")).values()
+              for u in day}
     for uid, title, meta in con.execute(
             "SELECT uid, title, meta FROM items").fetchall():
         try:
             m = json.loads(meta or "{}")
         except ValueError:
             continue
+        listed = (uid in unread and m.get("scored_by") == "claude"
+                  and not m.get("scored_on"))
         if m.get("rank_score") is None or (
-                scorable(uid, title, m, store)
+                not listed and scorable(uid, title, m, store)
                 and not scoring.is_title_only(m.get("summary"))):
             continue
         if m.get("retired"):
@@ -61,6 +71,8 @@ def run(con, dry_run: bool) -> collections.Counter:
             n["left: classic"] += 1
             continue
         n["cleared"] += 1
+        if listed:
+            n["cleared, was scored unread on Dec 24 or 25"] += 1
         n["cleared, was scored by " + (m.get("scored_by") or "an older model")] += 1
         n["cleared, was " + str(m.get("relevance_category") or "?")] += 1
         if dry_run:
