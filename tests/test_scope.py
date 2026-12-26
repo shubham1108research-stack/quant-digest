@@ -137,9 +137,12 @@ def test_off_topic_papers_from_open_feeds_are_retired():
     assert not why(source="inbox:publish.ssrn.com", summary="Off-topic, title only: X.")
     assert not why(source="inbox:publish.ssrn.com", relevance_category="adjacent")
     # a watched author is protected, a namesake is not; hand-added always is
-    assert prune.protected({"watchlist": True, "relevance_category": "adjacent"})
-    assert not prune.protected({"watchlist": True, "relevance_category": "off_topic"})
-    assert prune.protected({"added_on_request": True, "relevance_category": "off_topic"})
+    off = {"watchlist": True, "relevance_category": "off_topic"}
+    assert prune.protected("Glaucoma drops", {**off, "relevance_category": "adjacent"})
+    assert not prune.protected("Glaucoma drops in elderly patients", off)
+    assert prune.protected("Reasoning, memory and choice", off)     # really his, so it stays
+    assert prune.protected("Glaucoma drops", {"added_on_request": "2026-12-26",
+                                              "relevance_category": "off_topic"})
 
 
 def paper(fit, test, cat="core_fit", kind="empirical", summary="Tests a rule."):

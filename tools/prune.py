@@ -33,9 +33,11 @@ import json
 import pathlib
 import sys
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+sys.path[:0] = [str(pathlib.Path(__file__).resolve().parent.parent),
+                str(pathlib.Path(__file__).resolve().parent)]
 
 import config    # noqa: E402
+import retag_watchlist  # noqa: E402
 import scoring   # noqa: E402
 import store     # noqa: E402
 
@@ -47,12 +49,15 @@ def log(m):
 OFF_TOPIC_FEEDS = ("inbox:publish.ssrn", "EconStor", "semantic-scholar", "watchlist")
 
 
-def protected(d) -> bool:
+def protected(title, d) -> bool:
     """Chosen by hand, so never retired. A watched author's paper counts as
-    chosen unless it was rated off_topic: that is a namesake, not the author
-    (emailer.render has always dropped those)."""
+    chosen unless it is a namesake's: rated off_topic, with no economics word in
+    its title. That is retag_watchlist's test (#58), applied daily and to every
+    feed, so an off-topic paper that really is Shleifer's or Harvey's stays."""
+    namesake = (d.get("relevance_category") == "off_topic"
+                and not retag_watchlist._ECON.search(title or ""))
     return bool(d.get("classic") or d.get("added_on_request")
-                or (d.get("watchlist") and d.get("relevance_category") != "off_topic"))
+                or (d.get("watchlist") and not namesake))
 
 
 def check_rules(con) -> collections.Counter:
@@ -205,7 +210,7 @@ def main():
             kept += 1
             continue
         # never retire something curated by hand, whatever the classifier says
-        if protected(d):
+        if protected(title, d):
             kept += 1
             continue
         hits.append((uid, d, why))
