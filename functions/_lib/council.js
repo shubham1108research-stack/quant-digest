@@ -12,6 +12,8 @@
 
 const IDX = "council:index";
 const KEY = (id) => `council:n:${id}`;
+import { listPdfs } from "./pdflib.js";
+
 const MAX_INDEX = 300;          // newest notes listed; older ones stay readable by id
 const MAX_FIELD = 40000;        // one role's answer, or the verdict (an implementation spec runs long)
 const MAX_TOTAL = 160000;       // the whole note
@@ -20,10 +22,13 @@ const str = (v, n) => String(v == null ? "" : v).slice(0, n);
 // What a queued request asks for. council = five subagents (/council); the
 // rest are one agent answering from the archive (see council-queue.md).
 // cvreview = a senior quant researcher reviews a CV (.claude/commands/cv-review.md);
-// cvprep = interview prep from a CV: likely questions and sources (cv-prep.md).
-export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep"];
+// cvprep = interview prep from a CV: likely questions and sources (cv-prep.md);
+// pdfqa = a question about a PDF in the owner's library (pdflib.js), answered from its text.
+export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep", "pdfqa"];
 export const CV_MODES = ["cvreview", "cvprep"];
 const isCv = (m) => CV_MODES.includes(m);
+// A CV review and a PDF question show only to the person who sent them.
+const isPrivate = (m) => isCv(m) || m === "pdfqa";
 const modeOf = (m) => (MODES.includes(String(m || "")) ? String(m) : "council");
 
 export function cleanNote(a) {
@@ -86,7 +91,7 @@ export async function saveCouncil(env, a) {
 
 // A CV review is visible only to the person who sent the CV. Everything else
 // on the site is shared by everyone the Access policy lets in.
-export const maysee = (x, email) => !x || !isCv(x.mode) || !x.by
+export const maysee = (x, email) => !x || !isPrivate(x.mode) || !x.by
   || x.by === String(email || "").toLowerCase();
 
 export async function listNotes(env, thread) {
@@ -124,6 +129,7 @@ const writeList = (env, key, v) => env.SAVED_PAPERS.put(key, JSON.stringify(v));
 export async function enqueue(env, a) {
   const mode = modeOf(a.mode);
   const cv = isCv(mode) ? cleanCv(a, mode) : null;
+  const doc = mode === "pdfqa" ? await pdfOf(env, a) : null;
   const question = cv ? cv.question : str(a.question, 1000).trim();
   if (!question) throw new Error("question is required");
   const t = str(a.thread_id, 64).trim();
@@ -133,6 +139,7 @@ export async function enqueue(env, a) {
   }
   const r = { id: "q" + Date.now().toString(36) + crypto.randomUUID().slice(0, 4), at: new Date().toISOString(),
     question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", mode, status: "queued" };
+  if (doc) { r.doc_id = doc.id; r.label = doc.name; r.by = str(a.by, 200).toLowerCase(); }
   if (cv) {
     r.perspective = cv.perspective; r.target_role = cv.target_role;
     // Whose review it is: the verified Cloudflare Access email
@@ -176,6 +183,15 @@ export function cleanCv(a, mode) {
   return { text, perspective, target_role, question };
 }
 
+// ---- a question about a PDF ---------------------------------------------------
+// The PDF is in the owner's library (pdflib.js): the request names it by id,
+// and the routine reads its text with read_my_pdf. Nothing is copied here.
+async function pdfOf(env, a) {
+  const d = (await listPdfs(env, a.by)).find((x) => x.id === String(a.doc_id || ""));
+  if (!d) throw new Error("choose a saved PDF first");
+  return d;
+}
+
 export async function listQueue(env) { return readList(env, QUEUE); }
 
 export async function claimNext(env) {
@@ -193,6 +209,7 @@ export async function claimNext(env) {
       }
       Object.assign(out, { cv_text: text, perspective: r.perspective || "own", target_role: r.target_role || "" });
     }
+    if (out.mode === "pdfqa") Object.assign(out, { pdf_id: r.doc_id || "", pdf_name: r.label || "" });
     r.status = "running"; r.claimed_at = new Date(now).toISOString();
     await writeList(env, QUEUE, q);
     return { request: out };
