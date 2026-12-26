@@ -32,7 +32,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: state-db
+  # a dry run writes nothing, so it need not wait for (or hold up) a writer
+  group: ${{ github.event.inputs.dry_run == 'true' && 'state-db-read' || 'state-db' }}
   queue: max   # wait in line; the default cancels whoever was waiting
   cancel-in-progress: false
 
@@ -78,6 +79,18 @@ jobs:
           assert size == os.path.getsize("state.db"), (size, os.path.getsize("state.db"))
           print(f"[backup] {key} {size} bytes")
           PY
+
+      # Counts only: what the pre-scoring filter would have done to papers that
+      # were scored anyway (dropping core_fit is the error to look for), and how
+      # many live papers count as implementable.
+      - name: Check the rules against scored papers
+        if: ${{ github.event.inputs.dry_run == 'true' }}
+        run: python tools/prune.py --check-rules
+
+      # Before pruning: a verdict given from a title alone retires nothing.
+      - name: Clear title-only scores
+        run: |
+          python tools/unscore_title_only.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
 
       - name: Prune
         run: |

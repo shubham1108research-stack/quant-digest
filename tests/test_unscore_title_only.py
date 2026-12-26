@@ -61,7 +61,21 @@ def test_real_run_clears_only_the_post():
     assert unscore_title_only.run(con, dry_run=False)["cleared"] == 0
 
 
+def test_scores_listed_as_unread_are_cleared_once():
+    days = json.loads(unscore_title_only.UNREAD.read_text(encoding="utf-8"))
+    uid = days["2026-12-25"][0]
+    said = {**SCORE, "summary": "Off-topic; engineering paper."}      # does not own up
+    for extra, cleared in (({}, 1), ({"scored_on": "2026-12-27"}, 0), ({"scored_by": "openai"}, 0)):
+        con = _db()
+        con.execute("DELETE FROM items")
+        con.execute("INSERT INTO items VALUES (?,?,?)",
+                    (uid, "A paper", json.dumps({"abstract": ABSTRACT, "doi": "10.1/y", **said, **extra})))
+        assert unscore_title_only.run(con, dry_run=False)["cleared"] == cleared, extra
+        assert ("rank_score" in _meta(con, uid)) == (not cleared)
+
+
 if __name__ == "__main__":
     test_dry_run_changes_nothing()
     test_real_run_clears_only_the_post()
+    test_scores_listed_as_unread_are_cleared_once()
     print("ok")

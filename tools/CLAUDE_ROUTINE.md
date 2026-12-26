@@ -5,9 +5,13 @@ paid API inside GitHub Actions. The loop:
 
 | Step | Where | Needs |
 |---|---|---|
-| Collect papers, publish the queue | `digest.yml` (GitHub, daily ~04:30 UTC) | nothing new |
-| Score the queue | Claude routine (this document), daily ~08:00 UTC | push access to this repo |
-| Validate, import, redeploy | `claude-import.yml` (GitHub, on push) | existing R2 + Cloudflare secrets |
+| Collect papers, publish the queue | `digest.yml` (GitHub, daily, before ~07:00 UTC) | nothing new |
+| Score the queue | Claude routine (this document), daily 07:30 UTC | push access to this repo |
+| Validate, import, email, redeploy | `claude-import.yml` (GitHub, on push) | existing R2, Cloudflare and Gmail secrets |
+
+The email goes out with the scores, not with the collection, so every paper in
+it has been read. If no scores arrive all day, the late import run mails a short
+note saying how many papers are waiting.
 
 API scoring in the digest is **off** unless the repo variable
 `DIGEST_LLM_SCORING` is `on`.
@@ -28,7 +32,7 @@ API scoring in the digest is **off** unless the repo variable
 2. Wait for one digest run, or dispatch **Research Digest** by hand, so the
    `claude-queue` branch exists.
 3. Create the routine at claude.ai/code. Point it at this repository, run it
-   daily at 08:00 UTC, and paste the prompt below. Optionally attach the Quant
+   daily at 07:30 UTC, and paste the prompt below. Optionally attach the Quant
    Digest connector (`/mcp`, from the connector PR) so it can read abstracts.
 4. The routine's GitHub access must be allowed to **push** to this repository.
    If it cannot push, it says so in its run log.
@@ -52,19 +56,29 @@ You are scoring new papers for the Quant Digest archive in this repository.
 3. Print the rubric with `python tools/claude_queue.py rubric` and follow it exactly. It is the
    same prompt the API scorer used, and the 10,890 earlier Claude scores followed it too.
 
-4. For each paper, get its abstract, in this order:
-   a. If the quant-digest connector is available, use get_paper(uid) and read "abstract".
-   b. Else, if the uid starts with "arxiv:", use the arXiv API (export.arxiv.org/api/query?id_list=...).
-   c. Else, if it has a doi, use OpenAlex (api.openalex.org/works/doi:<doi>) and rebuild the
-      abstract from abstract_inverted_index.
-   d. Else, read the url's page description.
-   e. If none of these works, score from the title and source alone, and use the
-      conservative (lower) level wherever the rubric says to.
+4. Open every paper before you score it. The archive already holds nearly every abstract, and
+   the shell has no network, so use the quant-digest connector:
+   a. get_papers(uids) returns the abstracts of 20 papers a call: 150 papers take 8 calls.
+      get_paper(uid) does one. Each paper comes with a "read_code"; step 5 needs it.
+      Open the obvious adverts and off-topic papers too. They cost nothing extra in a batch.
+   b. If a paper comes back with no abstract, leave it out of your file and count it in
+      step 7. Never score from the title alone. Leaving a paper out holds nothing up: the
+      others are imported and mailed, and it comes back in a later queue.
+   c. The connector can be late: on 2026-12-26 it was refused when the session started and
+      worked half a minute later. If its tools are missing or a call fails, wait 60 seconds
+      (sleep 60), look the tools up again and retry, up to 10 times. If it still fails, push
+      the batches you did read, and stop. Say so in step 7. Nothing is lost: unread papers
+      stay in the queue for the next run. Never fall back to scoring from titles.
+   d. Open every paper even when most look off-topic, or to finish sooner. A score with no
+      read_code is refused, so scoring an unread paper is wasted work.
    Keep abstracts in memory only. Never write them to a file in the repository.
 
 5. Score in batches of 40. For each batch, write one line per paper in this format, where the
    fields are separated by "|" and the summary comes last:
-     uid|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+     uid read_code|rel|cat|gen|con|nov|test|ant|sleeves|desk|topic|summary
+     - uid read_code: the uid, one space, and the read_code the connector returned with the
+       abstract. The import checks it and refuses a paper whose code is missing or wrong.
+       Never guess one.
      - rel, gen, con, test and desk are 0-3. desk is desk_fit: fit to a systematic macro / CTA
        desk.
      - cat: c (core_fit), a (adjacent) or o (off_topic).
@@ -87,7 +101,7 @@ You are scoring new papers for the Quant Digest archive in this repository.
 6. Commit only the claude_scores/q-*.json files ("Claude scores <date>: N papers") and run
    git push origin HEAD:claude-scores. Never push to any other branch.
 
-7. Report how many papers you scored, how many were scored without an abstract, and the
+7. Report how many papers you scored, how many you left out for want of an abstract, and the
    file names. If the push was refused, say so plainly: it means this routine lacks push
    access to the repository.
 ```
@@ -96,5 +110,7 @@ You are scoring new papers for the Quant Digest archive in this repository.
 
 - **Actions → Import Claude Scores**: one run per push. It shows `[import] ... N written`, then
   dispatches **Semantic Index**, which redeploys the site.
+- A paper rated from its title alone is refused ("paper not opened -- refused") and
+  goes back in the queue once the archive has its abstract.
 - A file that fails validation is left out and turns the run red. The other files still import.
 - To score with the API again, set the repo variable `DIGEST_LLM_SCORING=on`.

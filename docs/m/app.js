@@ -209,9 +209,9 @@
     var watch = x.watchlist ? '<span class="wtag">★ ' + esc(x.watchlist_author || 'watched') + '</span>' : '';
     var sl = (x.sleeves || []).filter(function (k) { return k !== 'other'; }).slice(0, 3);
     var chips = sl.map(function (k) {
-      return '<span class="chip' + ((x.desk_fit || 0) >= 2 ? ' fit' : '') + '">' + esc(sleeveLabel(k)) + '</span>';
+      return '<span class="chip' + (x.impl ? ' fit' : '') + '">' + esc(sleeveLabel(k)) + '</span>';
     });
-    if ((x.desk_fit || 0) >= 2) chips.push('<span class="chip solid">desk ' + x.desk_fit + '/3</span>');
+    if (x.impl) chips.push('<span class="chip solid">implementable</span>');
     if (x.relevance_category === 'off_topic') chips.push('<span class="chip off">low relevance</span>');
     var who = [src(x), x.year || '', x.authors ? String(x.authors).slice(0, 120) : ''].filter(Boolean);
     var star = x.url ? '<button class="star' + (isSaved(x) ? ' on' : '') + '" data-star="' + esc(x.uid) + '" aria-label="Save">' +
@@ -243,7 +243,7 @@
   var SEGS = [['recent', 'Recent'], ['desk', 'For the desk'], ['watched', 'Watched'],
     ['prac', 'Practitioners'], ['weekly', 'Weekly digest'], ['monthly', 'Monthly'], ['nber', 'NBER']];
   var SEG = store.get('qd_m_seg', 'recent');
-  var SHOW_HIDDEN = false;
+  var SHOW_HIDDEN = false, SHOW_WAITING = false;
   var FEED_STATE = 'loading';     // loading | ok | error
   var LAZY = {};                  // monthly / nber / classics: {state, data}
   var PICK = store.get('qd_m_pick', {}) || {};
@@ -336,21 +336,29 @@
     if (SEG === 'prac') return html + viewPrac();
     if (!items.length) return html + (feedNote() || '<div class="note">No papers in the feed yet.</div>');
     if (SEG === 'desk') {
-      var g = items.filter(function (x) { return (x.desk_fit || 0) >= 2; })
+      var g = items.filter(function (x) { return x.impl; })
         .sort(function (a, b) { return (b.desk_fit || 0) - (a.desk_fit || 0) || byScore(a, b); });
-      return html + '<div class="dateline">Desk fit 2–3 <span>· last ' + (FEED.window_days || 30) + ' days · ' + g.length + '</span></div>' +
-        list(g, 'desk', 'Nothing rated for the desk in this window.');
+      return html + '<div class="dateline">You could build and test these <span>· last ' + (FEED.window_days || 30) + ' days · ' + g.length + '</span></div>' +
+        list(g, 'desk', 'Nothing implementable rated in this window.');
     }
     if (SEG === 'watched') return html + viewWatched();
     // Recent: the last seven days, grouped by tier, best first.
     var latest = items.reduce(function (m, x) { return day(x) > m ? day(x) : m; }, '');
     var cut = new Date(new Date(latest + 'T12:00:00').getTime() - 6 * 864e5).toISOString().slice(0, 10);
     var week = items.filter(function (x) { return day(x) >= cut; });
+    // Papers nobody has read yet are not listed among the read ones. A watched
+    // author's paper is, whatever its state: you trust the person.
+    var isWaiting = function (x) { return x.score == null && !isPrac(x) && !x.watchlist; };
+    var waiting = week.filter(isWaiting);
     var hidden = week.filter(function (x) { return x.relevance_category === 'off_topic'; });
-    var shown = SHOW_HIDDEN ? week : week.filter(function (x) { return x.relevance_category !== 'off_topic'; });
+    var shown = week.filter(function (x) {
+      return (SHOW_HIDDEN || x.relevance_category !== 'off_topic') && (SHOW_WAITING || !isWaiting(x));
+    });
     html += '<div class="dateline">' + esc(fmtDay(latest)) + ' <span>· last 7 days · ' + shown.length + ' papers' +
       (hidden.length ? ' · </span><button data-act="hidden">' + (SHOW_HIDDEN ? 'hide ' : 'show ') + hidden.length +
-        ' low-relevance</button>' : '</span>') + '</div>';
+        ' low-relevance</button>' : '</span>') +
+      (waiting.length ? ' <button data-act="waiting">' + (SHOW_WAITING ? 'hide ' : 'show ') + waiting.length +
+        ' waiting for a score</button>' : '') + '</div>';
     var limit = SHOW.recent || PAGE * 2, n = 0;
     CATS.forEach(function (label, ci) {
       var g2 = shown.filter(function (x) { return catOf(x) === ci; }).sort(ci === 3 ? byDate : byScore);
@@ -1047,6 +1055,7 @@
       else if (a === 'refresh') forceRefresh();
       else if (a === 'reload') loadFeed();
       else if (a === 'retry') { LAZY[el.getAttribute('data-lazy')] = null; renderTab(TAB); }
+      else if (a === 'waiting') { SHOW_WAITING = !SHOW_WAITING; renderTab('today'); }
       else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; renderTab('today'); }
       else if (a === 'outside') runOutside();
       else if (a === 'claude') { ev.preventDefault(); openInClaude(q, ASK_MODE); }

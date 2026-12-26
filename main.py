@@ -3,6 +3,7 @@
 archive + portal. The LLM ranking is optional and dormant unless
 ANTHROPIC_API_KEY is set; without it this is the plain aggregation feed."""
 
+import collections
 import datetime as dt
 import os
 import pathlib
@@ -111,6 +112,22 @@ def collect(existing: set, con=None) -> list[dict]:
     return items
 
 
+def hide_off_scope(items: list[dict]) -> list[str]:
+    """Flag new papers that scoring.off_scope rejects, as tools/prune.py would.
+    Returns the reasons. A watched author's paper is never flagged."""
+    why_all = []
+    for it in items:
+        if it.get("watchlist") or str(it.get("section")) == "4":
+            continue
+        why = scoring.off_scope(it.get("title"), it.get("abstract"),
+                                it.get("source"), it.get("doi"))
+        if why:
+            it["retired"] = "off_scope_" + why
+            it["retired_on"] = dt.date.today().isoformat()
+            why_all.append(why)
+    return why_all
+
+
 def main() -> None:
     con = store.connect()
 
@@ -146,6 +163,17 @@ def main() -> None:
     except Exception as e:                           # noqa: BLE001
         log(f"[enrich] failed: {type(e).__name__}: {e}")
 
+    # Out-of-scope papers are hidden HERE, before anything is listed or mailed.
+    # tools/prune.py applies the same check, but the workflow runs it before
+    # this script, so a paper collected today used to reach today's site and
+    # email and was only hidden on the next run. Same flags as prune.py: the
+    # row is stored (dedup remembers it) and `prune.py --restore` undoes it.
+    hidden = hide_off_scope(fresh)
+    if hidden:
+        log(f"[scope] hid {len(hidden)} new papers outside finance: "
+            + ", ".join(f"{k} {n}" for k, n in
+                        collections.Counter(hidden).most_common()))
+
     # author-citation prominence (best-effort; enriches OpenAlex-native items)
     prominence.MAILTO = sources.MAILTO
     try:
@@ -157,8 +185,9 @@ def main() -> None:
     # Quantocracy) are NOT research papers -- skip the rubric scoring entirely
     # (saves LLM quota) and surface them in the portal's Practitioners tab by
     # source. Only sections 1/2/3/5 go through triage + consensus.
-    research = [it for it in fresh if str(it.get("section")) != "4"]
-    n_prac = len(fresh) - len(research)
+    shown = [it for it in fresh if not it.get("retired")]
+    research = [it for it in shown if str(it.get("section")) != "4"]
+    n_prac = len(shown) - len(research)
     if n_prac:
         log(f"[llm] {n_prac} practitioner items skipped (not scored)")
 
@@ -192,7 +221,7 @@ def main() -> None:
     except Exception as e:                           # noqa: BLE001
         log(f"[author] reputation annotate failed: {type(e).__name__}: {e}")
 
-    html_body = emailer.render(fresh, NOTES)
+    html_body = emailer.render(shown, NOTES)
 
     # archive first -- if SMTP fails we still keep the report and the state
     reports = pathlib.Path("reports")
@@ -204,7 +233,7 @@ def main() -> None:
 
     # monthly top-20 (present recompute + promote-seminal + one backward month)
     try:
-        monthly.run(con, fresh, log)
+        monthly.run(con, shown, log)
     except Exception as e:                           # noqa: BLE001
         log(f"[monthly] failed: {type(e).__name__}: {e}")
 
@@ -230,6 +259,15 @@ def main() -> None:
     # work, even if the email send below fails
     store.kv_set(con, "last_run_ts", now.isoformat())
     store.kv_set(con, "last_run_date", dt.date.today().isoformat())  # display/back-compat
+
+    # Nothing was scored in this run, so there is nothing worth mailing yet: the
+    # papers go to the Claude routine, and claude-import.yml mails them once
+    # their scores are in (tools/scored_email.py). Mailing the unscored list
+    # is how unread papers got into "Tier 1" on an author's h-index alone.
+    if os.environ.get("GITHUB_ACTIONS") == "true" and not any(
+            isinstance(it.get("rank_score"), int) for it in research):
+        print("[email] nothing scored in this run; the email follows the scores")
+        return
 
     try:
         emailer.send(html_body)
