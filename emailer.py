@@ -7,6 +7,7 @@ import smtplib
 from email.mime.text import MIMEText
 
 import config
+import scoring
 
 SECTION_NAMES = {
     1: "Working papers (NEP + NBER)",
@@ -29,7 +30,10 @@ def _plevel(it: dict) -> int:
     (>=80 top / >=65 mid -- the same reputation signal used everywhere else)
     lifts the tier, consistent with h-index/venue already doing so."""
     score = it.get("rank_score")
-    score = score if isinstance(score, int) else -1
+    # An unread paper has no tier. It used to take one from its author's
+    # h-index, which put an unscored Rickettsia paper in Tier 1 on 2026-12-23.
+    if not isinstance(score, int):
+        return 0
     h = it.get("prom_hindex") or 0
     a = it.get("author_score") or 0
     if it.get("tier") == "T1" or h >= config.PROM_H1 or score >= config.RANK_T1 or a >= 80:
@@ -110,24 +114,37 @@ def render(items: list[dict], notes: list[str]) -> str:
     # inclusion -- keeping it "just in case" is how completely unrelated
     # papers (medical, engineering, chemistry -- collected by broad sweeps
     # like OpenAlex/Crossref, never triaged) used to flood the email.
+    waiting = sum(1 for it in items if not isinstance(it.get("rank_score"), int)
+                  and not it.get("retired") and str(it.get("section")) != "4")
     graded = any(isinstance(it.get("rank_score"), int) for it in items)
     hidden = 0
-    if graded:
+    if not graded:
+        # nothing scored: say how many are waiting, list only what needs no
+        # score (practitioner posts, and watched authors' papers, less those
+        # that look like a namesake's)
+        items = [it for it in items if not it.get("retired") and (
+            (it.get("watchlist") and not scoring.likely_namesake(it))
+            or str(it.get("section")) == "4")]
+    else:
         # watched-author papers survive the score threshold (you judge them),
         # BUT a watchlist match to an OFF-TOPIC paper is a false positive
         # (a common surname like "Gu"/"Piazzesi" matching a power-electronics
         # paper or a PhD thesis) -- those are dropped, not surfaced.
         def keep(it):
+            if it.get("retired") or it.get("relevance_category") == "off_topic":
+                return False
             if it.get("watchlist"):
-                return it.get("relevance_category") != "off_topic"
+                return not scoring.likely_namesake(it)
             return (isinstance(it.get("rank_score"), int)
                     and it["rank_score"] >= config.MIN_SHOW_SCORE)
         kept = [it for it in items if keep(it)]
-        hidden = len(items) - len(kept)
+        hidden = len(items) - len(kept) - waiting
         items = kept
 
     subtitle = f"{len(items)} new items"
-    if hidden:
+    if waiting:
+        subtitle += f" · {waiting} waiting for a score"
+    if hidden > 0:
         subtitle += f" · {hidden} low-relevance hidden"
 
     p = [f'<div style="font-family:{_FONT};background:#f4f5f7;padding:16px 0;'
@@ -155,6 +172,17 @@ def render(items: list[dict], notes: list[str]) -> str:
         p.append(_section("★ Watched authors — everything they published",
                           len(watched), "#7a5c00"))
         p += [_item_card(it) for it in watched]
+
+    # For the desk: what could be built and tested (config.DESK_RULES), not
+    # merely read. Ahead of the tiers, which rank by who wrote it and how good.
+    desk = sorted((it for it in items
+                   if scoring.implementable(it) and id(it) not in watched_ids),
+                  key=_by_score, reverse=True)
+    if desk:
+        p.append(_section("For the desk — you could build and test these",
+                          len(desk), "#0a7f4f"))
+        p += [_item_card(it) for it in desk]
+    watched_ids |= {id(it) for it in desk}
 
     # Prominence division: Tier 1 / Tier 2 lead; the rest fall to source sections.
     # (watchlist items already shown above -- exclude them from the tiers)
@@ -186,7 +214,7 @@ def render(items: list[dict], notes: list[str]) -> str:
 
     p.append('<p style="color:#8a8a8a;font-size:11.5px;line-height:1.5;'
              'margin-top:26px;border-top:1px solid #ededed;padding-top:14px">'
-             'Ranking, tiers and summaries are LLM-generated (Gemini) — '
+             'Ranking, tiers and summaries are LLM-generated — '
              'skim, don’t trust blindly. SSRN arrives via Crossref (fresh) '
              'and OpenAlex (lagged); asset-manager pages via headless scrape. '
              'Google Scholar is excluded (no API, redundant).</p>')

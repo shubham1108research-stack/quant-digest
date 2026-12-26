@@ -25,6 +25,7 @@ change underneath it.
 
 import argparse
 import collections
+import datetime as dt
 import json
 import pathlib
 import re
@@ -35,6 +36,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import config  # noqa: E402
 import llm     # noqa: E402
 import scoring  # noqa: E402
+from tools import claude_queue  # noqa: E402
 import store   # noqa: E402
 
 # Stamped alongside the scores so a re-score is RESUMABLE. Without it --force
@@ -99,6 +101,7 @@ def import_scores(con, path) -> int:
     raw = pathlib.Path(path).read_text(encoding="utf-8")
     arr = json.loads(raw)
     uid_of = {int(o["i"]): o["uid"] for o in arr}
+    code_of = {o["uid"]: o["read"] for o in arr if "read" in o}
     parsed = llm._parse(raw)
     written = skipped = 0
     why = collections.Counter()
@@ -111,11 +114,26 @@ def import_scores(con, path) -> int:
             continue
         it = json.loads(row[0] or "{}")
         cleared = it.get("unscored_title_only")
+        # A file from claude_queue.expand carries a read code per paper; other
+        # files have no "read" key and are judged by their summaries alone.
+        title_only = scoring.is_title_only(s.get("summary")) or (
+            uid in code_of and (not code_of[uid] or code_of[uid]
+                                != claude_queue.read_code(uid, it.get("abstract"))))
         if cleared and (not file_day or file_day <= str(cleared)):
             # tools/unscore_title_only.py cleared a title-only score here; a
             # file from that day or before holds the same stale score, and the
             # daily backstop re-reads 14 days of files
             why["title-only score cleared -- left alone"] += 1
+            continue
+        if title_only and not rescore and it.get("rank_score") is None:
+            # Not a rating: the routine never read the paper. On 2026-12-22 all
+            # 220 were like this while the archive held their abstracts. The
+            # paper stays unscored; claude_queue.release puts it back in the
+            # queue, or it waits there until an abstract turns up.
+            why["paper not opened -- refused"] += 1
+            it["unscored_title_only"] = file_day or dt.date.today().isoformat()
+            con.execute("UPDATE items SET meta=? WHERE uid=?",
+                        (json.dumps(it, default=str), uid))
             continue
         if own and (it.get("rank_score") is None or it.get("scored_by") != "claude"):
             why["not Claude-scored -- left alone"] += 1
@@ -135,6 +153,9 @@ def import_scores(con, path) -> int:
         if it.get("tags"):
             patch["tags"] = it["tags"]
         patch[SCORED_CHARS_KEY] = config.ABSTRACT_CHARS
+        if not rescore:
+            # what tools/scored_email.py mails: first-time scores, by day
+            patch["scored_on"] = dt.date.today().isoformat()
         if store.update_meta(con, uid, patch):
             written += 1
             if restore:
