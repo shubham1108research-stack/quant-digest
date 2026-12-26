@@ -47,6 +47,10 @@ button,input,textarea,select{font:inherit;color:inherit}
   padding:env(safe-area-inset-top) 16px 0;border-bottom:1px solid var(--line)}
 .bar-row{height:52px;display:flex;align-items:center;gap:10px}
 .bar-title{margin:0;font-size:22px;font-weight:600;letter-spacing:-.012em}
+.bar-btn{flex:none;width:36px;height:36px;margin-right:-6px;display:grid;place-items:center;border:0;background:none;color:var(--accent);border-radius:18px;cursor:pointer}
+.bar-btn svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.bar-btn.spin svg{animation:barspin .8s linear infinite}
+@keyframes barspin{to{transform:rotate(360deg)}}
 .bar-sub{font-family:var(--sans);font-size:11px;color:var(--faint);margin-left:auto;font-variant-numeric:tabular-nums;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
