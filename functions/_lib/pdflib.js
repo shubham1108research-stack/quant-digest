@@ -12,7 +12,13 @@
 
 const IDX = "pdf:lib:idx";
 const DOC = (id) => `pdf:lib:${id}`;
-const MAX_DOCS = 500;
+// Storage, not this number, is the real ceiling (1 GB of KV holds well over
+// 10,000 papers of text). Nothing is ever deleted to make room: a full library
+// refuses a new PDF instead.
+const MAX_DOCS = 10000;
+// A Worker invocation may make about 1,000 KV reads, so a keyword search opens
+// only the newest SEARCH_SCAN documents, and says so when there are more.
+const SEARCH_SCAN = 900;
 export const PDF_MIN = 500, PDF_MAX = 400000;
 const ID_RE = /^p[a-z0-9]{6,24}$/;
 
@@ -42,12 +48,12 @@ export async function savePdf(env, a) {
   // the same file chosen twice is one document
   const same = idx.find((d) => d.name === name && d.chars === text.length && d.by === by);
   if (same) return same;
+  if (idx.length >= MAX_DOCS) throw new Error(`My PDFs is full (${MAX_DOCS} saved); delete some first`);
   const d = { id: "p" + Date.now().toString(36) + crypto.randomUUID().slice(0, 4).replace(/-/g, ""),
     name, pages, chars: text.length, at: new Date().toISOString(), by };
   await env.SAVED_PAPERS.put(DOC(d.id), text);
   idx.unshift(d);
-  for (const old of idx.slice(MAX_DOCS)) await env.SAVED_PAPERS.delete(DOC(old.id));
-  await writeIdx(env, idx.slice(0, MAX_DOCS));
+  await writeIdx(env, idx);
   return d;
 }
 
@@ -78,7 +84,7 @@ export async function searchPdfs(env, query, maxDocs) {
   const words = String(query || "").toLowerCase().split(/\W+/).filter((w) => w.length > 2).slice(0, 8);
   if (!words.length) return { documents: idx.map(({ by, ...d }) => d) };
   const out = [];
-  for (const d of idx) {
+  for (const d of idx.slice(0, SEARCH_SCAN)) {
     if (out.length >= (maxDocs || 10)) break;
     const text = await env.SAVED_PAPERS.get(DOC(d.id));
     if (!text) continue;
@@ -95,7 +101,11 @@ export async function searchPdfs(env, query, maxDocs) {
     const { by, ...m } = d;
     out.push(Object.assign(m, { snippets }));
   }
-  return { query, documents: out };
+  const res = { query, documents: out };
+  if (idx.length > SEARCH_SCAN && out.length < (maxDocs || 10)) {
+    res.note = `searched the newest ${SEARCH_SCAN} of ${idx.length} saved PDFs; older ones were not searched`;
+  }
+  return res;
 }
 
 export async function readPdf(env, id, offset, limit) {
