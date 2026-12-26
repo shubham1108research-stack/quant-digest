@@ -789,6 +789,12 @@ def main():
                     help="with --retry-failed, re-attempt only misses recorded "
                          "on or after this date (YYYY-MM-DD), so one run's "
                          "skipped papers can be climbed without redoing older ones")
+    ap.add_argument("--retry-older-than", type=int, default=0, metavar="DAYS",
+                    help="the daily mode: re-attempt only misses last tried "
+                         "more than DAYS ago, papers never tried first and "
+                         "then the longest-waiting, skipping papers that "
+                         "already have a url and retired ones; with --limit "
+                         "it works through the backlog a slice a day")
     ap.add_argument("--with-ladder", action="store_true",
                     help="after the staged pass, climb the per-paper ladder "
                          "(Unpaywall, CORE) over what remains; measured yield "
@@ -822,9 +828,19 @@ def main():
 
     done = {}
     old_miss = set()
+    tried = {}
+    stale = ""
+    if args.retry_older_than:
+        import datetime as _dt                       # noqa: PLC0415
+        stale = (_dt.datetime.utcnow()
+                 - _dt.timedelta(days=args.retry_older_than)).strftime("%Y-%m-%d %H:%M:%S")
     for uid, st, ts in con.execute("SELECT uid, status, ts FROM pdfs"):
         done[uid] = st
+        tried[uid] = ts or ""
         if args.retry_since and (ts or "")[:10] < args.retry_since:
+            old_miss.add(uid)
+        # daily mode: a paper with a url is done, and a recent miss waits its turn
+        if stale and (st == "resolved" or (ts or "") >= stale):
             old_miss.add(uid)
     # meta too: 217 classics carry a DOI added by a later repair pass while
     # keeping their title-hash uid. resolve() grew a doi= argument for exactly
@@ -844,7 +860,7 @@ def main():
         st = done.get(uid)
         if st in TERMINAL:
             continue
-        if st and not args.retry_failed:
+        if st and not (args.retry_failed or stale):
             continue
         if st and uid in old_miss:
             continue
@@ -854,7 +870,12 @@ def main():
             m = {}
         if args.classics_only and not m.get("classic"):
             continue
+        if stale and m.get("retired"):
+            continue
         todo.append((uid, url, title, m.get("doi") or ""))
+    if stale:
+        # never tried first, then whoever has waited longest
+        todo.sort(key=lambda t: (t[0] in tried, tried.get(t[0], "")))
     if args.shuffle:
         import random
         random.seed(3)

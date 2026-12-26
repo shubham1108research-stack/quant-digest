@@ -20,6 +20,12 @@ name: Resolve PDFs
 # which is the same thing scraping 53 personal sites would have chased.
 
 on:
+  # Daily, a slice at a time: every paper never tried, then up to 3,000 misses
+  # last tried over 30 days ago, oldest first, through the full ladder
+  # (Unpaywall, CORE). Short runs, so the shared state-db lock is held for
+  # minutes rather than the hours one pass over the whole backlog took.
+  schedule:
+    - cron: "10 2 * * *"     # 02:10 UTC, ahead of the 04:30 digest
   workflow_dispatch:
     inputs:
       limit:
@@ -72,6 +78,11 @@ jobs:
           CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
           CORE_API_KEY: ${{ secrets.CORE_API_KEY }}
         run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python tools/fetch_pdfs.py --resolve-only --with-ladder \
+              --retry-older-than 30 --limit 3000
+            exit 0
+          fi
           python tools/fetch_pdfs.py --resolve-only \
             --limit "${{ github.event.inputs.limit }}" \
             ${{ github.event.inputs.retry_failed == 'true' && '--retry-failed' || '' }} \
