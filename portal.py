@@ -22,6 +22,15 @@ def _export(con) -> list[dict]:
     rows = con.execute(
         "SELECT uid, title, source, section, url, meta, first_seen FROM items"
     ).fetchall()
+    # PDFs the resolver workflow (Resolve PDFs) found live in the pdfs table,
+    # not in meta, so a paper whose free copy came from Unpaywall, Semantic
+    # Scholar or CORE showed no PDF link on the page.
+    try:
+        pdfs = dict(con.execute(
+            "SELECT uid, url FROM pdfs WHERE status IN ('resolved', 'ok') "
+            "AND url IS NOT NULL AND url != ''").fetchall())
+    except Exception:                              # noqa: BLE001
+        pdfs = {}
     out = []
     for uid, title, source, section, url, meta, first_seen in rows:
         if scoring.is_junk(title):    # editorial front matter, blog link-roundups
@@ -76,7 +85,7 @@ def _export(con) -> list[dict]:
             # best_oa_location, mostly. _pdfUrl derives arXiv and NBER from
             # the identifier, but everything else is only knowable because
             # something went looking, and it was not being shipped at all.
-            "pdf_url": m.get("pdf_url") or "",
+            "pdf_url": m.get("pdf_url") or pdfs.get(uid) or "",
             # the second classification: which parts of the desk's book this
             # touches, and how usable it is there
             "sleeves": m.get("sleeves") or [],
