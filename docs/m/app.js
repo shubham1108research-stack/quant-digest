@@ -745,11 +745,32 @@
       'placeholder="10.1111/jofi.12345 or 2503.05966" aria-label="DOI or arXiv id"></label>' +
       '<div class="btns"><button class="btn primary" data-act="addid">Add to archive</button></div>' +
       '<div class="hint">A DOI, an arXiv id, or a doi.org / arxiv.org link. It goes through the same resolver and daily scoring as every other paper, and shows up after the next ingest run.</div>' +
-      (Object.keys(QUEUED).length ? '<div class="sec">Added from this phone</div>' + Object.keys(QUEUED)
-        .sort(function (a, b) { return QUEUED[b] - QUEUED[a]; }).slice(0, 20).map(function (k) {
-          return '<div class="card"><div class="q" style="font-size:14px">' + esc(k) + '</div><div class="m">queued ' +
-            esc(new Date(QUEUED[k]).toLocaleString('en-GB')) + '</div></div>';
-        }).join('') : '');
+      addRegister();
+  }
+  // The register of every add request (added.json, rebuilt on each deploy):
+  // added, already in the archive, or not found. Requests from this phone that
+  // no deploy has picked up yet are listed first as waiting.
+  var ADD_STATUS = { added: 'Added', already: 'Already in the archive', unresolved: 'Not found' };
+  function addRegister() {
+    var L = LAZY['added'];
+    if (!L || L.state !== 'ok') { lazy('added', function () { if (TAB === 'more') renderTab('more'); }); return lazyNote('added'); }
+    var reg = Array.isArray(L.data) ? L.data : [], seen = {};
+    reg.forEach(function (r) { seen[String(r.id || '').toLowerCase()] = 1; });
+    var waiting = Object.keys(QUEUED).filter(function (k) { return !seen[k.toLowerCase()]; })
+      .sort(function (a, b) { return QUEUED[b] - QUEUED[a]; });
+    var html = '';
+    if (waiting.length) html += '<div class="sec">Waiting for the ingest run</div>' + waiting.slice(0, 30).map(function (k) {
+      return '<div class="card"><div class="q" style="font-size:14px">' + esc(k) + '</div><div class="m">sent ' +
+        esc(new Date(QUEUED[k]).toLocaleString('en-GB')) + '</div></div>';
+    }).join('');
+    html += '<div class="sec">Register · ' + fmtN(reg.length) + '</div>';
+    if (!reg.length) return html + '<div class="note">Nothing added yet.</div>';
+    return html + reg.slice(0, SHOW.added || PAGE).map(function (r) {
+      var st = '<div class="m">' + esc(ADD_STATUS[r.status] || r.status || '') + ' · ' + esc(r.at || '') + ' · ' + esc(r.id || '') + '</div>';
+      if (r.url && r.title && !r.hidden) return st + row(r);
+      return '<div class="card"><div class="q" style="font-size:14px">' + esc(r.title || r.id || '') + '</div>' + st + '</div>';
+    }).join('') + (reg.length > (SHOW.added || PAGE) ? '<button class="more-btn" data-more="added">Show more · ' +
+      (reg.length - (SHOW.added || PAGE)) + ' left</button>' : '');
   }
   function viewRoutine() {
     if (!KEYS) {

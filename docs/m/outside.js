@@ -209,5 +209,17 @@
     }).sort(function (a, b) { return queued[b] - queued[a]; }).slice(0, 24));
   }
 
-  window.QDOutside = { search: search, terms: terms, addable: addable, titleKey: titleKey, withRecent: withRecent };
+  // What someone types or pastes into "Add to archive" -> doi:/arxiv: id, or ''.
+  function normId(s) {
+    s = String(s || '').trim();
+    var m;
+    if ((m = s.match(/arxiv\.org\/(?:abs|pdf)\/([^?#\s]+?)(?:v\d+)?(?:\.pdf)?$/i))) return 'arxiv:' + m[1];
+    if ((m = s.match(/^arxiv:\s*(\S+)$/i))) return 'arxiv:' + m[1].replace(/v\d+$/, '');
+    if (/^\d{4}\.\d{4,5}(v\d+)?$/.test(s)) return 'arxiv:' + s.replace(/v\d+$/, '');
+    if ((m = s.match(/(?:doi\.org\/|^doi:\s*)(10\.\S+)$/i))) return 'doi:' + m[1].toLowerCase();
+    if (/^10\.\d{4,9}\/\S+$/.test(s)) return 'doi:' + s.toLowerCase();
+    return '';
+  }
+
+  window.QDOutside = { search: search, terms: terms, addable: addable, titleKey: titleKey, withRecent: withRecent, normId: normId };
 }());

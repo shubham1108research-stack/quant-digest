@@ -16,6 +16,7 @@ here is doi: or arxiv:, resolved against the authoritative record.
 """
 
 import argparse
+import datetime as dt
 import json
 import pathlib
 import re
@@ -195,6 +196,29 @@ def resolve(ident):
     return None
 
 
+REGISTER_KEY = "ingest_register"
+REGISTER_MAX = 5000
+
+
+def _register(con, today, asked, new_uids, failed):
+    """Keep a register of every add request in state.db's kv table, so the
+    portal can list what was added, what was already there and what could not
+    be found. Before this the pages only kept a per-device list of what was
+    sent, with no word on what happened to it."""
+    try:
+        reg = json.loads(store.kv_get(con, REGISTER_KEY, "[]") or "[]")
+    except ValueError:
+        reg = []
+    for ident, r in asked:
+        uid = r.get("uid") or store.make_uid(r)
+        reg.append({"id": ident, "at": today, "uid": uid,
+                    "title": (r.get("title") or "")[:300],
+                    "status": "added" if uid in new_uids else "already"})
+    for ident in failed:
+        reg.append({"id": ident, "at": today, "status": "unresolved"})
+    store.kv_set(con, REGISTER_KEY, json.dumps(reg[-REGISTER_MAX:]))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ids", required=True,
@@ -209,6 +233,7 @@ def main():
     log(f"[ingest] {len(ids)} identifier(s) requested")
 
     con = store.connect()
+    today = dt.date.today().isoformat()
     built, failed = [], []
     for i, ident in enumerate(ids, 1):
         try:
@@ -223,7 +248,8 @@ def main():
             # section 1 and a real publication date, so the portal's recency
             # windows treat it like any other paper rather than as "new today"
             rec.setdefault("section", "1")
-            rec["added_on_request"] = True
+            rec["added_on_request"] = today
+            rec["_requested_as"] = ident
             built.append(rec)
             log(f"[ingest] {ident} -> {rec['title'][:70]}")
         if i < len(ids):
@@ -233,8 +259,11 @@ def main():
         log(f"[ingest] dry run -- {len(built)} would be written")
         return
 
+    asked = [(r.pop("_requested_as"), r) for r in built]
     fresh = store.filter_new(con, built)
+    new_uids = {r["uid"] for r in fresh}
     store.save(con, fresh)
+    _register(con, today, asked, new_uids, failed)
     dupes = len(built) - len(fresh)
     log(f"\n[ingest] inserted {len(fresh)}"
         + (f", {dupes} already in the archive" if dupes else "")

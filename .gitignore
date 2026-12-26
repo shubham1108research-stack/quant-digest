@@ -152,6 +152,7 @@ docs/m/feed.json
 docs/m/prac.json
 docs/m/watched.json
 docs/weekly.json
+docs/added.json
 
 # sha of the portal lists as pulled from R2 (tools/dbsync.py)
 .lists.base.json

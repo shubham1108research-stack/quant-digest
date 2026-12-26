@@ -173,6 +173,49 @@ def _write_mobile_prac(docs, data) -> None:
         json.dumps(rows, separators=(",", ":"), default=str), encoding="utf-8")
 
 
+def _write_added(docs, con, data) -> None:
+    """docs/added.json: the register of "Add to archive" requests, newest
+    first -- what was added, what was already in the archive, what could not
+    be resolved -- joined to the archive record so each one opens like any
+    paper. The ingest tool keeps the register in state.db's kv table; papers
+    added before the register existed are listed from their added_on_request
+    flag. Gitignored and served behind Access."""
+    import store                                        # noqa: PLC0415
+    try:
+        reg = json.loads(store.kv_get(con, "ingest_register", "[]") or "[]")
+    except Exception:                                   # noqa: BLE001
+        reg = []
+    by_uid = {x["uid"]: x for x in data if x.get("uid")}
+    listed = {r.get("uid") for r in reg if r.get("uid")}
+    for uid, meta, first_seen in con.execute("SELECT uid, meta, first_seen FROM items"):
+        if uid in listed or '"added_on_request"' not in (meta or ""):
+            continue
+        try:
+            m = json.loads(meta or "{}")
+        except Exception:                               # noqa: BLE001
+            continue
+        if not m.get("added_on_request"):
+            continue
+        at = m["added_on_request"] if isinstance(m["added_on_request"], str) else str(first_seen or "")[:10]
+        reg.append({"id": ("doi:" + m["doi"]) if m.get("doi") else uid, "at": at,
+                    "uid": uid, "title": m.get("title") or "", "status": "added"})
+    out = []
+    for r in reg:
+        row = dict(r)
+        rec = by_uid.get(r.get("uid") or "")
+        if rec:
+            for k in ("title", "url", "authors", "source", "date", "score", "summary",
+                      "sleeves", "desk_fit", "relevance_category", "section", "tier", "topic"):
+                if rec.get(k) not in (None, "", []):
+                    row[k] = rec[k]
+        elif r.get("uid"):
+            row["hidden"] = True          # retired since, or not yet exported
+        out.append(row)
+    out.sort(key=lambda r: str(r.get("at") or ""), reverse=True)
+    (docs / "added.json").write_text(
+        json.dumps(out, separators=(",", ":"), default=str), encoding="utf-8")
+
+
 def _write_weekly(docs, con, data) -> None:
     """docs/weekly.json: the weekly Macro Quant Digest editions (Weekly tab).
 
@@ -235,6 +278,7 @@ def build(con) -> int:
     _write_mobile_prac(docs, data)
     _write_mobile_watched(docs, data)
     _write_weekly(docs, con, data)
+    _write_added(docs, con, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
         (docs / "classics.json").write_text("[]", encoding="utf-8")
@@ -799,6 +843,13 @@ table.cot td.p{width:26%}
 .sl.fitn{border-color:transparent;background:var(--accent);color:var(--panel);}
 .summary{font-size:16px;line-height:1.65;color:var(--ink);margin-top:10px;max-width:72ch;}
 .empty{color:var(--muted);font-style:italic;padding:56px 0;text-align:center;}
+.addform{display:flex;gap:8px;margin:6px 0 4px;}
+.addform input{flex:1;min-width:0;font:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);}
+.addform button{font:inherit;font-size:13px;padding:8px 14px;border:0;border-radius:6px;background:var(--btn);color:var(--btnfg);cursor:pointer;}
+.addform button:disabled{opacity:.6;cursor:default;}
+.addhint{color:var(--muted);font-size:12px;margin:0 0 18px;}
+.addrow{padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;}
+.addrow .st{font-family:var(--sans);font-size:11px;color:var(--muted);letter-spacing:.04em;}
 .entry.classic{grid-template-columns:1fr;}
 .cwrap{display:flex;align-items:baseline;justify-content:space-between;gap:14px;}
 .cites{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--cite);white-space:nowrap;}
@@ -981,7 +1032,8 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <button id="t-anchors">Anchors</button>
       <button id="t-ask" hidden>Ask</button>
       <button id="t-cv" hidden>CV review</button>
-      <button id="t-saved" hidden></button>
+      <button id="t-saved" hidden>Saved</button>
+      <button id="t-added" hidden>Added to archive</button>
     </div>
     <div class="tagbar" id="tagbar" hidden></div>
     <div class="navtools">
@@ -1198,6 +1250,48 @@ function renderSaved(){
     .sort((a,b)=>(b._savedAt||0)-(a._savedAt||0));
   $('view').innerHTML=`<div class="dateline">Saved <span class="n">· ${rows.length} papers · this browser only</span></div>`+
     (rows.length?rows.map(x=>entry(x)).join(''):'<div class="empty">Nothing saved yet — click the ☆ on any paper.</div>');
+}
+
+// The register of "Add to archive" requests (docs/added.json, rebuilt on every
+// deploy): what went in, what was already there, what could not be found.
+// Requests from this browser that no deploy has picked up yet are listed on
+// top as waiting.
+let ADDED=null,addedLoading=false;
+const ADD_STATUS={added:'Added',already:'Already in the archive',unresolved:'Not found — check the DOI or arXiv id'};
+function renderAdded(){
+  if(ADDED===null){
+    if(!addedLoading){addedLoading=true;
+      fetch('added.json',{cache:'no-cache'}).then(r=>r.ok?r.json():[]).catch(()=>[])
+        .then(d=>{ADDED=Array.isArray(d)?d:[];addedLoading=false;if(VIEW==='added')renderAdded();});}
+    $('view').innerHTML='<div class="empty">Loading the register…</div>';return;
+  }
+  const q=$('q').value.toLowerCase().trim();
+  const hit=s=>!q||String(s||'').toLowerCase().includes(q);
+  const seen=new Set(ADDED.map(r=>String(r.id||'').toLowerCase()));
+  const waiting=Object.keys(QUEUED).filter(k=>!seen.has(k.toLowerCase())&&hit(k)).sort((a,b)=>QUEUED[b]-QUEUED[a]);
+  const rows=ADDED.filter(r=>hit((r.title||'')+' '+(r.id||'')+' '+(r.authors||'')));
+  const n={added:0,already:0,unresolved:0};rows.forEach(r=>{n[r.status]=(n[r.status]||0)+1;});
+  const day=s=>{const d=new Date(String(s).length>10?s:String(s)+'T12:00:00');return isNaN(d)?String(s||''):d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});};
+  const one=r=>{
+    const st=`<div class="st">${esc(ADD_STATUS[r.status]||r.status||'')} · ${esc(day(r.at))} · ${esc(r.id||'')}</div>`;
+    if(r.url&&r.title&&!r.hidden)return st+entry(r);
+    return `<div class="addrow">${st}${esc(r.title||r.id||'')}${r.hidden?' <span class="st">(hidden from the archive since)</span>':''}</div>`;
+  };
+  $('view').innerHTML=`<div class="dateline">Added to archive <span class="n">· ${n.added} added · ${n.already} already there · ${n.unresolved} not found</span></div>
+    <div class="addform"><input id="addid" type="text" autocomplete="off" spellcheck="false" placeholder="DOI or arXiv id, e.g. 10.1111/jofi.12345 or 2503.05966" aria-label="DOI or arXiv id"><button id="addgo">Add to archive</button></div>
+    <div class="addhint">A DOI, an arXiv id, or a doi.org / arxiv.org link. It goes through the same resolver and daily scoring as every other paper, and appears below after the next ingest run (a few minutes).</div>`+
+    (waiting.length?`<div class="sechead">Waiting for the ingest run<span class="cnt">${waiting.length}</span></div>`+
+      waiting.map(k=>`<div class="addrow"><div class="st">sent ${esc(new Date(QUEUED[k]).toLocaleString('en-GB'))}</div>${esc(k)}</div>`).join(''):'')+
+    (rows.length?`<div class="sechead">Register<span class="cnt">${rows.length}</span></div>`+rows.map(one).join('')
+      :'<div class="empty">Nothing added yet.</div>');
+  const go=()=>{
+    const id=window.QDOutside&&QDOutside.normId?QDOutside.normId($('addid').value):'';
+    if(!id){toast('Enter a DOI (10.xxxx/…) or an arXiv id (2503.05966).');return;}
+    const b=$('addgo');b.dataset.add=id;
+    addPaper(b).then(()=>{if(VIEW==='added')renderAdded();});
+  };
+  $('addgo').onclick=go;
+  $('addid').onkeydown=e=>{if(e.key==='Enter')go();};
 }
 
 const CATS=[
@@ -4357,7 +4451,7 @@ function render(){if(VIEW.slice(0,3)==='sl:'){renderSleeve(VIEW.slice(3));return
   if(VIEW==="pmap"){renderPaperMap();return;}
   if(VIEW==="pdf"){renderPdf();return;}
   if(VIEW==="cv"){renderCv();return;}
-  VIEW==="weekly"?renderWeekly():VIEW==="monthly"?renderMonthly():VIEW==="ask"?renderAsk():VIEW==="foryou"?renderForYou():VIEW==="watched"?renderWatched():VIEW==="anchors"?renderAnchors():VIEW==="nber"?renderNBER():VIEW==="recent"?renderRecent():VIEW==="practitioners"?renderPractitioners():VIEW==="archive"?renderArchive():VIEW==="saved"?renderSaved():renderClassics();}
+  VIEW==="weekly"?renderWeekly():VIEW==="monthly"?renderMonthly():VIEW==="ask"?renderAsk():VIEW==="foryou"?renderForYou():VIEW==="watched"?renderWatched():VIEW==="anchors"?renderAnchors():VIEW==="nber"?renderNBER():VIEW==="recent"?renderRecent():VIEW==="practitioners"?renderPractitioners():VIEW==="archive"?renderArchive():VIEW==="saved"?renderSaved():VIEW==="added"?renderAdded():renderClassics();}
 // Eleven flat tabs gave every destination the same weight and scrolled half of
 // them off screen. They group by INTENT: read what's new, question the corpus,
 // consult the standing reference, revisit your own picks. Ask and Saved are
@@ -4366,7 +4460,7 @@ const GROUPS={
   papers:['recent','foryou','watched','nber','monthly','weekly','practitioners','archive','map','pmap','pdf'],
   ask:['ask','cv'],
   shelf:['classics','anchors'],
-  saved:['saved'],
+  saved:['saved','added'],
 };
 const GROUP_OF={};
 Object.entries(GROUPS).forEach(([g,vs])=>vs.forEach(v=>{GROUP_OF[v]=g;}));
@@ -4437,6 +4531,7 @@ $('t-practitioners').onclick=()=>setView('practitioners');
 $('t-archive').onclick=()=>setView('archive');
 $('t-map').onclick=()=>setView('map');
 $('t-saved').onclick=()=>setView('saved');
+$('t-added').onclick=()=>setView('added');
 $('q').addEventListener('input',()=>{archivePage=0;pracPage=0;render();});
 $('month').addEventListener('change',render);
 $('nbermonth').addEventListener('change',render);
