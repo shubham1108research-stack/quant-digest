@@ -787,6 +787,29 @@ def watchlist_crossmatch(items: list[dict], log=print) -> int:
     return tagged
 
 
+# OpenAlex merges people who share a name, so a pull by author ID returns the
+# namesake's papers too: glaucoma drops under Andrew Y. Chen, Hodgkin lymphoma
+# under Stefan Nagel, steel I-sections under Barbara Rossi. These fields have no
+# finance reading, and a PhD thesis lists its advisor as an author. Deliberately
+# a short deny-list, not an allow-list: Physics, Mathematics, Computer Science
+# and Environmental Science all hold real work by the roster.
+_NAMESAKE_FIELDS = {
+    "Medicine", "Nursing", "Dentistry", "Health Professions", "Veterinary",
+    "Neuroscience", "Immunology and Microbiology",
+    "Biochemistry, Genetics and Molecular Biology",
+    "Pharmacology, Toxicology and Pharmaceutics",
+    "Agricultural and Biological Sciences", "Chemistry", "Chemical Engineering",
+    "Materials Science", "Engineering", "Earth and Planetary Sciences",
+}
+
+
+def _oa_namesake(w: dict) -> bool:
+    if (w.get("type") or "") == "dissertation":
+        return True
+    field = ((w.get("primary_topic") or {}).get("field") or {}).get("display_name")
+    return field in _NAMESAKE_FIELDS
+
+
 def watchlist(log=print) -> list[dict]:
     """Pull recent works by every author on the roster (docs/watchlist.json,
     built quarterly by tools/gen_watchlist.py), regardless of whether a source
@@ -833,6 +856,8 @@ def watchlist(log=print) -> list[dict]:
         if works:
             hit_authors += 1
         for w in works:
+            if _oa_namesake(w):
+                continue
             it = _oa_item(w, "watchlist", 2)
             it["watchlist"] = True
             it["watchlist_author"] = name
