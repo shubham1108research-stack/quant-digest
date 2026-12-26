@@ -66,6 +66,18 @@
 /added.json
   Cache-Control: no-cache, must-revalidate
 
+# The Period picker: the index revalidates; the period files and the archive
+# parts are named by a hash of their content, so a name never changes meaning
+# and the browser can keep them for good instead of asking again every visit.
+/periods.json
+  Cache-Control: no-cache, must-revalidate
+
+/p/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/archive-*
+  Cache-Control: public, max-age=31536000, immutable
+
 /m/sw.js
   Cache-Control: no-cache, must-revalidate
 

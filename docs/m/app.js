@@ -248,6 +248,80 @@
   var LAZY = {};                  // monthly / nber / classics: {state, data}
   var PICK = store.get('qd_m_pick', {}) || {};
 
+  // One Period for Today's lists and for Saved, shared in spirit with the
+  // desktop site's picker: "latest" keeps each list's usual window; a month or
+  // a year shows the papers dated in it, read from that period's file
+  // (/periods.json and /p/, written by portal._write_periods).
+  var PERIOD = store.get('qd_m_period', 'latest');
+  var PROWS = {};
+  var isMonthKey = function (k) { return /^[0-9]{4}-[0-9]{2}$/.test(k); };
+  function periodName(k) {
+    if (k === 'latest') return 'Latest';
+    if (isMonthKey(k)) return fmtMonth(k);
+    if (k.slice(0, 2) === 'y:') return 'All of ' + k.slice(2);
+    return k === 'pre-2000' ? 'Before 2000' : k === 'nodate' ? 'Undated' : k;
+  }
+  function recMonth(x) {
+    var d = String(x.date || x.seen || x.year || '');
+    return d.length >= 7 && d[4] === '-' ? d.slice(0, 7) : d.slice(0, 4);
+  }
+  function inPeriod(x) {
+    var k = PERIOD;
+    if (k === 'latest') return true;
+    var m = recMonth(x);
+    if (!m) return k === 'nodate';
+    if (k.slice(0, 2) === 'y:') return m.slice(0, 4) === k.slice(2);
+    if (isMonthKey(k)) return m.slice(0, 7) === k;
+    if (k === 'pre-2000') return m.slice(0, 4) < '2000';
+    return m.slice(0, 4) === k;
+  }
+  function periodPicker() {
+    var L = LAZY.periods;
+    if (!L) lazy('periods', function () { renderTab(TAB); });
+    var ps = (L && L.state === 'ok' && L.data && L.data.periods) || [];
+    var opt = function (v, label) {
+      return '<option value="' + esc(v) + '"' + (v === PERIOD ? ' selected' : '') + '>' + esc(label) + '</option>';
+    };
+    var months = ps.filter(function (p) { return isMonthKey(p.k); });
+    var rest = ps.filter(function (p) { return !isMonthKey(p.k); });
+    var years = [];
+    months.forEach(function (p) { var y = p.k.slice(0, 4); if (years.indexOf(y) < 0) years.push(y); });
+    var h = opt('latest', 'Latest');
+    years.forEach(function (y) {
+      var ms = months.filter(function (p) { return p.k.slice(0, 4) === y; });
+      var n = ms.reduce(function (a, p) { return a + p.n; }, 0);
+      h += '<optgroup label="' + y + '">' + opt('y:' + y, 'All of ' + y + ' (' + fmtN(n) + ')') +
+        ms.map(function (p) { return opt(p.k, fmtMonth(p.k) + ' (' + fmtN(p.n) + ')'); }).join('') + '</optgroup>';
+    });
+    if (rest.length) h += '<optgroup label="Earlier">' + rest.map(function (p) {
+      return opt(p.k, periodName(p.k) + ' (' + fmtN(p.n) + ')');
+    }).join('') + '</optgroup>';
+    if (PERIOD !== 'latest' && h.indexOf('value="' + PERIOD + '"') < 0) h += opt(PERIOD, periodName(PERIOD));
+    return '<label class="picker period">Period<select data-period="1">' + h + '</select></label>';
+  }
+  // the chosen period's papers, or null while they load ('error' if they could not)
+  function periodRows(then) {
+    var key = PERIOD, R = PROWS[key];
+    if (R) return R.state === 'ok' ? R.data : R.state === 'error' ? 'error' : null;
+    var L = LAZY.periods;
+    if (!L || L.state === 'loading') { lazy('periods', then); return null; }
+    if (L.state === 'error') return 'error';
+    var files = (L.data.periods || []).filter(function (p) {
+      return key.slice(0, 2) === 'y:' ? (isMonthKey(p.k) && p.k.slice(0, 4) === key.slice(2)) : p.k === key;
+    }).map(function (p) { return p.f; });
+    PROWS[key] = { state: 'loading' };
+    Promise.all(files.map(function (f) { return api('/p/' + f); })).then(function (parts) {
+      var rows = [].concat.apply([], parts);
+      rows.forEach(function (x) { remember(x); });
+      PROWS[key] = { state: 'ok', data: rows }; then();
+    }).catch(function (e) { PROWS[key] = { state: 'error', msg: errMsg(e) }; then(); });
+    return null;
+  }
+  function periodNote(r) {
+    if (r === 'error') return '<div class="note">Could not load this period. <button class="btn small" data-act="reperiod">Try again</button></div>';
+    return '<div class="note"><span class="spin"></span>Loading ' + esc(periodName(PERIOD)) + '…</div>';
+  }
+
   function lazy(name, then) {
     var L = LAZY[name];
     if (L && L.state !== 'error') { if (L.state === 'ok') then(); return; }
@@ -281,51 +355,61 @@
   }
   // every practitioner post (m/prac.json), newest first, with a source filter
   function viewPrac() {
-    var L = LAZY['m/prac'];
-    if (!L || L.state !== 'ok') { lazy('m/prac', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('m/prac'); }
+    var all;
+    if (PERIOD !== 'latest') {
+      var pr = periodRows(function () { if (TAB === 'today') renderTab('today'); });
+      if (!pr || pr === 'error') return periodNote(pr);
+      all = pr.filter(isPrac).sort(byDate);
+    } else {
+      var L = LAZY['m/prac'];
+      if (!L || L.state !== 'ok') { lazy('m/prac', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('m/prac'); }
+      all = L.data;
+    }
     var n = {}, cur = PICK.prac || '';
-    L.data.forEach(function (x) { x.year = x.date; var s = src(x); n[s] = (n[s] || 0) + 1; });
+    all.forEach(function (x) { x.year = x.date; var s = src(x); n[s] = (n[s] || 0) + 1; });
     if (!n[cur]) cur = '';
-    var rows = cur ? L.data.filter(function (x) { return src(x) === cur; }) : L.data;
-    return '<label class="picker">Source<select data-pick="prac"><option value="">All sources (' + fmtN(L.data.length) + ')</option>' +
+    var rows = cur ? all.filter(function (x) { return src(x) === cur; }) : all;
+    return '<label class="picker">Source<select data-pick="prac"><option value="">All sources (' + fmtN(all.length) + ')</option>' +
       Object.keys(n).sort(function (a, b) { return n[b] - n[a] || a.localeCompare(b); }).map(function (s) {
         return '<option value="' + esc(s) + '"' + (s === cur ? ' selected' : '') + '>' + esc(s) + ' (' + fmtN(n[s]) + ')</option>';
       }).join('') + '</select></label>' +
       '<div class="dateline">' + esc(cur || 'Practitioners & blogs') + ' <span>· ' + fmtN(rows.length) + ' posts, newest first</span></div>' +
-      list(rows, 'prac:' + cur, 'No practitioner posts yet.');
+      list(rows, 'prac:' + PERIOD + ':' + cur, PERIOD === 'latest' ? 'No practitioner posts yet.' : 'No practitioner posts in this period.');
   }
   // every watched-author paper in the archive (m/watched.json), not just the
   // feed's last 30 days; a month filter and newest / top-scored order
   function viewWatched() {
-    var L = LAZY['m/watched'];
-    if (!L || L.state !== 'ok') { lazy('m/watched', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('m/watched'); }
-    var all = L.data, n = {};
-    var pday = function (x) { return String(x.date || x.seen || '').slice(0, 7); };   // the paper's month, not when we saw it
-    all.forEach(function (x) { var m = pday(x); if (/^\d{4}-\d{2}$/.test(m)) n[m] = (n[m] || 0) + 1; });
-    var months = Object.keys(n).sort().reverse();
-    var cur = PICK.wmonth && n[PICK.wmonth] ? PICK.wmonth : '';
+    var all;
+    if (PERIOD !== 'latest') {
+      var pr = periodRows(function () { if (TAB === 'today') renderTab('today'); });
+      if (!pr || pr === 'error') return periodNote(pr);
+      all = pr.filter(function (x) {
+        return x.watchlist && x.relevance_category && x.relevance_category !== 'off_topic' && !isPrac(x);
+      });
+    } else {
+      var L = LAZY['m/watched'];
+      if (!L || L.state !== 'ok') { lazy('m/watched', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('m/watched'); }
+      all = L.data;
+    }
     var order = PICK.worder === 'top' ? 'top' : 'new';
-    var rows = (cur ? all.filter(function (x) { return pday(x) === cur; }) : all.slice())
-      .sort(order === 'top' ? byScore : byDate);
+    var rows = all.slice().sort(order === 'top' ? byScore : byDate);
     var authors = {};
     rows.forEach(function (x) { if (x.watchlist_author) authors[x.watchlist_author] = 1; });
-    return '<div class="pickrow"><label class="picker">Month<select data-pick="wmonth"><option value="">All months (' + fmtN(all.length) + ')</option>' +
-      months.map(function (m) { return '<option value="' + esc(m) + '"' + (m === cur ? ' selected' : '') + '>' + esc(fmtMonth(m)) + ' (' + n[m] + ')</option>'; }).join('') +
-      '</select></label><label class="picker">Order<select data-pick="worder">' +
+    return '<label class="picker">Order<select data-pick="worder">' +
       '<option value="new"' + (order === 'new' ? ' selected' : '') + '>Newest first</option>' +
-      '<option value="top"' + (order === 'top' ? ' selected' : '') + '>Top scored</option></select></label></div>' +
-      '<div class="dateline">' + esc(cur ? fmtMonth(cur) : 'Watched authors') + ' <span>· ' + fmtN(rows.length) + ' papers from ' +
+      '<option value="top"' + (order === 'top' ? ' selected' : '') + '>Top scored</option></select></label>' +
+      '<div class="dateline">' + esc(PERIOD === 'latest' ? 'Watched authors' : periodName(PERIOD)) + ' <span>· ' + fmtN(rows.length) + ' papers from ' +
       Object.keys(authors).length + ' authors</span></div>' +
-      list(rows, 'watched:' + cur + ':' + order, 'No watched-author papers for this month.');
+      list(rows, 'watched:' + PERIOD + ':' + order, 'No watched-author papers for this period.');
   }
   function viewToday() {
-    var html = segBar(SEGS, SEG, 'seg'), items = FEED.items;
+    var html = periodPicker() + segBar(SEGS, SEG, 'seg'), items = FEED.items;
     if (SEG === 'weekly') return html + viewWeekly();
     if (SEG === 'monthly' || SEG === 'nber') {
       var L = LAZY[SEG];
       if (!L || L.state !== 'ok') { lazy(SEG, function () { if (TAB === 'today') renderTab('today'); }); return html + lazyNote(SEG); }
-      var keys = Object.keys(L.data).filter(function (k) { return /^\d{4}-\d{2}$/.test(k) && (L.data[k] || []).length; }).sort().reverse();
-      if (!keys.length) return html + '<div class="note">Nothing here yet.</div>';
+      var keys = Object.keys(L.data).filter(function (k) { return isMonthKey(k) && (L.data[k] || []).length && inPeriod({ date: k }); }).sort().reverse();
+      if (!keys.length) return html + '<div class="note">' + (PERIOD === 'latest' ? 'Nothing here yet.' : 'Nothing for ' + esc(periodName(PERIOD)) + '.') + '</div>';
       var p = monthPicker(SEG, keys);
       var rows = (L.data[p.cur] || []).slice();
       if (SEG === 'nber') rows.forEach(function (x) { if (!x.source) x.source = 'NBER' + (x.wp ? ' ' + x.wp : ''); });
@@ -334,21 +418,26 @@
         list(rows, SEG + ':' + p.cur, 'Nothing for this month.');
     }
     if (SEG === 'prac') return html + viewPrac();
+    if (SEG === 'watched') return html + viewWatched();
+    if (PERIOD !== 'latest') {
+      var pr = periodRows(function () { if (TAB === 'today') renderTab('today'); });
+      if (!pr || pr === 'error') return html + periodNote(pr);
+      items = pr;
+    }
     if (!items.length) return html + (feedNote() || '<div class="note">No papers in the feed yet.</div>');
     if (SEG === 'desk') {
       var g = items.filter(function (x) { return (x.desk_fit || 0) >= 2; })
         .sort(function (a, b) { return (b.desk_fit || 0) - (a.desk_fit || 0) || byScore(a, b); });
-      return html + '<div class="dateline">Desk fit 2–3 <span>· last ' + (FEED.window_days || 30) + ' days · ' + g.length + '</span></div>' +
-        list(g, 'desk', 'Nothing rated for the desk in this window.');
+      return html + '<div class="dateline">Desk fit 2–3 <span>· ' + (PERIOD === 'latest' ? 'last ' + (FEED.window_days || 30) + ' days' : esc(periodName(PERIOD))) + ' · ' + g.length + '</span></div>' +
+        list(g, 'desk:' + PERIOD, 'Nothing rated for the desk in this period.');
     }
-    if (SEG === 'watched') return html + viewWatched();
     // Recent: the last seven days, grouped by tier, best first.
     var latest = items.reduce(function (m, x) { return day(x) > m ? day(x) : m; }, '');
     var cut = new Date(new Date(latest + 'T12:00:00').getTime() - 6 * 864e5).toISOString().slice(0, 10);
-    var week = items.filter(function (x) { return day(x) >= cut; });
+    var week = PERIOD === 'latest' ? items.filter(function (x) { return day(x) >= cut; }) : items;
     var hidden = week.filter(function (x) { return x.relevance_category === 'off_topic'; });
     var shown = SHOW_HIDDEN ? week : week.filter(function (x) { return x.relevance_category !== 'off_topic'; });
-    html += '<div class="dateline">' + esc(fmtDay(latest)) + ' <span>· last 7 days · ' + shown.length + ' papers' +
+    html += '<div class="dateline">' + esc(PERIOD === 'latest' ? fmtDay(latest) : periodName(PERIOD)) + ' <span>· ' + (PERIOD === 'latest' ? 'last 7 days · ' : '') + shown.length + ' papers' +
       (hidden.length ? ' · </span><button data-act="hidden">' + (SHOW_HIDDEN ? 'hide ' : 'show ') + hidden.length +
         ' low-relevance</button>' : '</span>') + '</div>';
     var limit = SHOW.recent || PAGE * 2, n = 0;
@@ -370,8 +459,8 @@
   function viewWeekly() {
     var L = LAZY.weekly;
     if (!L || L.state !== 'ok') { lazy('weekly', function () { if (TAB === 'today') renderTab('today'); }); return lazyNote('weekly'); }
-    var eds = (L.data && L.data.editions) || [];
-    if (!eds.length) return '<div class="note">No editions yet. They are read from the inbox on the next digest run.</div>';
+    var eds = ((L.data && L.data.editions) || []).filter(function (e) { return inPeriod({ date: e.date }); });
+    if (!eds.length) return '<div class="note">' + (PERIOD === 'latest' ? 'No editions yet. They are read from the inbox on the next digest run.' : 'No editions in ' + esc(periodName(PERIOD)) + '.') + '</div>';
     var keys = eds.map(function (e) { return e.date; });
     var cur = PICK.weekly && keys.indexOf(PICK.weekly) >= 0 ? PICK.weekly : keys[0];
     var e = eds[keys.indexOf(cur)];
@@ -686,11 +775,11 @@
   // ------------------------------------------------------------- Saved
   var SAVED_SORT = store.get('qd_m_savedsort', 'new');
   function viewSaved() {
-    var g = Object.keys(SAVED).map(function (k) { return SAVED[k]; });
+    var g = Object.keys(SAVED).map(function (k) { return SAVED[k]; }).filter(inPeriod);
     g.forEach(function (x) { if (!x.uid) x.uid = 'u:' + x.url; remember(x); });
     g.sort(SAVED_SORT === 'score' ? byScore : function (a, b) { return (b._savedAt || 0) - (a._savedAt || 0); });
-    return segBar([['new', 'Newest saved'], ['score', 'Best score']], SAVED_SORT, 'ssort') +
-      '<div class="dateline">' + g.length + ' saved <span>· on this phone, opens offline · synced with the desktop site</span></div>' +
+    return periodPicker() + segBar([['new', 'Newest saved'], ['score', 'Best score']], SAVED_SORT, 'ssort') +
+      '<div class="dateline">' + g.length + ' saved' + (PERIOD === 'latest' ? '' : ' · ' + esc(periodName(PERIOD))) + ' <span>· on this phone, opens offline · synced with the desktop site</span></div>' +
       list(g, 'saved', 'Nothing saved yet. Tap ☆ on any paper and it is kept here, readable offline.');
   }
 
@@ -1047,6 +1136,7 @@
       else if (a === 'refresh') forceRefresh();
       else if (a === 'reload') loadFeed();
       else if (a === 'retry') { LAZY[el.getAttribute('data-lazy')] = null; renderTab(TAB); }
+      else if (a === 'reperiod') { delete PROWS[PERIOD]; if (LAZY.periods && LAZY.periods.state === 'error') LAZY.periods = null; renderTab(TAB); }
       else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; renderTab('today'); }
       else if (a === 'outside') runOutside();
       else if (a === 'claude') { ev.preventDefault(); openInClaude(q, ASK_MODE); }
@@ -1095,7 +1185,12 @@
   });
   document.addEventListener('change', function (ev) {
     var el = ev.target;
-    if (el.hasAttribute('data-pick')) { PICK[el.getAttribute('data-pick')] = el.value; store.set('qd_m_pick', PICK); renderTab('today'); $('pane-today').scrollTop = 0; }
+    if (el.hasAttribute('data-period')) {
+      PERIOD = el.value; store.set('qd_m_period', PERIOD);
+      Object.keys(SHOW).forEach(function (k) { delete SHOW[k]; });
+      renderTab(TAB); $('pane-' + TAB).scrollTop = 0;
+    }
+    else if (el.hasAttribute('data-pick')) { PICK[el.getAttribute('data-pick')] = el.value; store.set('qd_m_pick', PICK); renderTab('today'); $('pane-today').scrollTop = 0; }
     else if (el.hasAttribute('data-cpick')) { CLASSIC_PICK = el.value; renderTab('more'); }
   });
   document.addEventListener('submit', function (ev) {

@@ -230,3 +230,4 @@ details.card summary::-webkit-details-marker{display:none}
 @media (min-width:700px){
   .seg,.picker,.sbox{justify-content:center}
 }
+.picker.period select{font-weight:600;color:var(--accent)}

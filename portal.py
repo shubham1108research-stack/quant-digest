@@ -182,6 +182,66 @@ def _write_mobile_prac(docs, data) -> None:
         json.dumps(rows, separators=(",", ":"), default=str), encoding="utf-8")
 
 
+# The site's Period picker (every tab shows the chosen month or year). One file
+# per month from PERIOD_MONTHS_FROM, one per year before it, so choosing a
+# period downloads a few hundred KB instead of the whole 30 MB archive. Names
+# carry a hash of the content and are served immutable (docs/_headers), so a
+# browser downloads each period once and reads it from its own cache after;
+# periods.json, the index, is revalidated on every load.
+PERIOD_MONTHS_FROM = "2025-01"
+
+
+def _period_key(x, this_month) -> str:
+    d, s = str(x.get("date") or ""), str(x.get("seen") or "")
+    has_m = lambda v: len(v) >= 7 and v[4] == "-" and v[:4].isdigit()  # noqa: E731
+    ym = d[:7] if has_m(d) else ""
+    if not ym or ym > this_month:          # no month, or a date in the future
+        ym = s[:7] if has_m(s) else (d[:4] + "-01" if d[:4].isdigit() else "")
+    if not ym:
+        return "nodate"
+    if ym >= PERIOD_MONTHS_FROM:
+        return ym
+    return ym[:4] if ym[:4] >= "2000" else "pre-2000"
+
+
+def _write_periods(docs, data) -> None:
+    import hashlib                                      # noqa: PLC0415
+    out = docs / "p"
+    out.mkdir(exist_ok=True)
+    this_month = dt.date.today().isoformat()[:7]
+    groups = {}
+    for x in data:
+        groups.setdefault(_period_key(x, this_month), []).append(x)
+    rec = lambda rows: json.dumps(                       # noqa: E731
+        [{k: v for k, v in r.items() if v is not None} for r in rows],
+        separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
+    names = set()
+
+    def put(key, rows):
+        b = rec(rows)
+        name = f"{key}.{hashlib.sha256(b).hexdigest()[:10]}.json"
+        (out / name).write_bytes(b)
+        names.add(name)
+        return name
+
+    # newest month first, then the years, then the two catch-alls
+    keys = (sorted((k for k in groups if len(k) == 7), reverse=True)
+            + sorted((k for k in groups if k.isdigit()), reverse=True)
+            + [k for k in ("pre-2000", "nodate") if k in groups])
+    periods = [{"k": k, "n": len(groups[k]), "f": put(k, groups[k])} for k in keys]
+    extra = {
+        "watched": put("watched", [x for x in data if x.get("watchlist")]),
+        "prac": put("prac", [x for x in data if str(x.get("section")) == "4"]),
+    }
+    for old in out.glob("*.json"):
+        if old.name not in names:
+            old.unlink()
+    (docs / "periods.json").write_text(json.dumps({
+        "built": dt.datetime.utcnow().replace(microsecond=0).isoformat(),
+        "n": len(data), "periods": periods, "extra": extra,
+    }, separators=(",", ":")), encoding="utf-8")
+
+
 def _write_added(docs, con, data) -> None:
     """docs/added.json: the register of "Add to archive" requests, newest
     first -- what was added, what was already in the archive, what could not
@@ -288,6 +348,7 @@ def build(con) -> int:
     _write_mobile_watched(docs, data)
     _write_weekly(docs, con, data)
     _write_added(docs, con, data)
+    _write_periods(docs, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
         (docs / "classics.json").write_text("[]", encoding="utf-8")
@@ -416,7 +477,7 @@ header{position:sticky;top:0;z-index:9;background:var(--ground);border-bottom:1p
   transition:box-shadow .25s ease,border-color .25s ease;}
 header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,.25);}
 .mast{max-width:none;margin:0;padding:20px 16px 0;}
-.brandrow{display:flex;align-items:baseline;justify-content:space-between;gap:14px;}
+.brandrow{display:flex;flex-direction:column;align-items:flex-start;gap:12px;}
 .brand{font-weight:600;font-size:19px;letter-spacing:-.012em;line-height:1.16;}
 .brand .the{font-weight:400;color:var(--muted);}
 .tagline{font-family:var(--sans);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
@@ -452,7 +513,7 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
   border:1px solid var(--line);border-radius:20px;padding:6px 10px 6px 28px;width:190px;max-width:42vw;
   transition:border-color .15s,box-shadow .15s;}
 #q:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);}
-#month,#cat,#jsel,#topic{font-family:var(--sans);font-size:12.5px;font-weight:600;color:var(--muted);
+#month,#cat,#jsel,#topic,#psrc,#asrc,#nbermonth,#wkedition,#fsort{font-family:var(--sans);font-size:12.5px;font-weight:600;color:var(--muted);
   background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 12px;
   cursor:pointer;max-width:44vw;transition:border-color .15s,color .15s;}
 #cat:hover,#month:hover,#jsel:hover,#topic:hover{border-color:var(--accent);color:var(--accent);}
@@ -478,6 +539,59 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
 .subtabs button.on{color:var(--accent);background:var(--panel);
   border-left-color:var(--accent);font-weight:600;}
 .subtabs button[hidden]{display:none;}
+
+/* ---- home page, period picker, breadcrumb ---- */
+.periodrow{display:flex;flex-direction:column;gap:5px;padding:12px 0 2px;}
+.periodrow label{font-family:var(--sans);font-size:10px;font-weight:600;letter-spacing:.14em;
+  text-transform:uppercase;color:var(--faint);}
+#period{font-family:var(--sans);font-size:13px;font-weight:600;color:var(--btnfg);background:var(--btn);
+  border:1px solid var(--btn);border-radius:8px;padding:7px 9px;cursor:pointer;width:100%;}
+#period:focus{outline:0;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 28%,transparent);}
+#period option,#period optgroup{color:var(--ink);background:var(--panel);}
+.brand{cursor:pointer;}
+.crumbs{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:9px 18px;background:var(--ground);border-bottom:1px solid var(--line);
+  font-family:var(--sans);font-size:12px;color:var(--muted);}
+.crumbs:empty{display:none;}
+.crumbs .home{display:inline-flex;align-items:center;gap:6px;font:inherit;font-weight:600;color:var(--accent);
+  background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:4px 11px 4px 9px;cursor:pointer;
+  transition:border-color .15s;}
+.crumbs .home:hover{border-color:var(--accent);}
+.crumbs .sep{color:var(--faint);}
+.crumbs b{color:var(--ink);font-weight:600;}
+.crumbs .per{margin-left:auto;color:var(--faint);}
+.homepage{padding:28px 34px 48px;max-width:1240px;}
+.hero{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;
+  padding:24px 26px;border-radius:14px;color:#fff;
+  background:linear-gradient(135deg,#0B5E58 0%,#0E7C74 50%,#3A5560 100%);}
+.hero h1{margin:0;font-size:26px;font-weight:650;letter-spacing:-.015em;}
+.hero p{margin:7px 0 0;font-family:var(--sans);font-size:13px;opacity:.88;max-width:560px;line-height:1.5;}
+.hero .hstat{display:flex;gap:26px;font-family:var(--sans);}
+.hero .hstat div{display:flex;flex-direction:column;align-items:flex-end;}
+.hero .hstat b{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;}
+.hero .hstat span{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;opacity:.82;}
+.hgroup{font-family:var(--sans);font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--faint);margin:28px 0 11px;}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:14px;}
+.tile{display:flex;flex-direction:column;gap:7px;text-align:left;min-height:136px;
+  background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 16px 14px;
+  cursor:pointer;font-family:var(--sans);color:var(--ink);
+  transition:border-color .15s,box-shadow .15s,transform .15s;}
+.tile:hover{border-color:var(--accent);transform:translateY(-2px);
+  box-shadow:0 12px 26px -18px color-mix(in srgb,var(--accent) 85%,transparent);}
+.tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
+.tile .ic{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+  color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,transparent);}
+.tile .tt{font-weight:650;font-size:15px;letter-spacing:-.005em;}
+.tile .td{font-size:12.5px;color:var(--muted);line-height:1.45;}
+.tile .ts{margin-top:auto;font-size:12px;font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums;}
+.tile .ts.off{color:var(--faint);font-weight:500;}
+.chips{display:flex;flex-wrap:wrap;gap:8px;}
+.chip{font-family:var(--sans);font-size:12.5px;font-weight:600;color:var(--navfg);background:var(--panel);
+  border:1px solid var(--line);border-radius:20px;padding:7px 13px;cursor:pointer;
+  transition:border-color .15s,color .15s;}
+.chip:hover{border-color:var(--accent);color:var(--accent);}
+.chip span{color:var(--faint);font-weight:500;margin-left:6px;font-variant-numeric:tabular-nums;}
 
 /* ---- responsive: the portal previously had NO width breakpoints, so on a
    phone the score rail, sub-bars and nav all competed for a 360px column ---- */
@@ -1002,7 +1116,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
 .katex{font-size:1.02em;}
 .katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0;}
 </style>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" media="print" onload="this.media='all'">
 <script src="/m/answer.js"></script>
 <script src="/m/outside.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
@@ -1017,10 +1131,13 @@ footer{padding:0 18px 8px;margin-top:32px;}
         <div class="brand"><span class="the">The</span> Quant Research Digest</div>
         <div class="tagline">A private review of quantitative finance</div>
       </div>
-      <span class="toggles"><button class="toggle" id="refresh" title="Reload with the newest papers and the newest version of the site">Refresh</button>
+      <span class="toggles"><button class="toggle" id="homebtn" title="Back to the home page (h)">Home</button>
+      <button class="toggle" id="refresh" title="Reload with the newest papers and the newest version of the site">Refresh</button>
       <button class="toggle" id="toggle">Dark</button></span>
     </div>
     <div class="doublerule"></div>
+    <div class="periodrow"><label for="period">Period \u00b7 every tab follows it</label>
+      <select id="period"><option value="latest">Latest</option></select></div>
     <div class="navtabs" role="tablist" aria-label="Sections">
       <button id="g-papers" class="on">Papers</button>
       <button id="g-ask">Ask</button>
@@ -1057,7 +1174,6 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <select id="topic" title="Topic" style="display:none"></select>
       <select id="psrc" title="Source" style="display:none"></select>
       <select id="asrc" title="Journal or source" style="display:none"></select>
-      <select id="fmonth" title="Month" style="display:none"></select>
       <select id="fsort" title="Order" style="display:none"><option value="date">Newest first</option><option value="top">Top scored</option></select>
       <button id="pdfonly" class="navtoggle" title="Only papers with a PDF we can open" style="display:none">PDF only</button>
       <select id="jsel" title="Journal" style="display:none"></select>
@@ -1069,7 +1185,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
     </div>
   </div>
 </aside>
-<main id="listcol"><div id="view"></div>
+<main id="listcol"><div class="crumbs" id="crumbs"></div><div id="view"></div>
   <footer><div id="freshness" class="fresh"></div>
     Rubric scores are an ensemble consensus of multiple LLMs (Groq · Mistral ·
     OpenAI) — skim, don't trust blindly. Practitioner posts are listed as-is, not scored.
@@ -1082,7 +1198,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
 </div>
 <div id="helpwrap" hidden></div>
 <script>
-let DATA=[], CLASSICS=[], MONTHLY={}, NBER={}, VIEW="recent", MAXSEEN="";
+let DATA=[], CLASSICS=[], MONTHLY={}, NBER={}, VIEW="home", MAXSEEN="", DATA_READY=false;
 let SEL=null, ROWMAP={};
 // The record a row was actually rendered from. ITEM_BY_URL is a merged registry
 // -- monthly/classics records overwrite the exported ones and carry different
@@ -1100,6 +1216,95 @@ function fetchArchive(){
       return all;
     }));
 }
+
+// ---------------------------------------------------------- Period
+// One Period picker for every tab (portal._write_periods). "Latest" keeps each
+// tab's usual window; a month or a year narrows every list to papers dated in
+// it, and loads only that period's file, which the browser then keeps.
+// Saved, Added, Weekly, Monthly and NBER filter their own records by the same
+// rule; Classics, Anchors, Map and Ask are not tied to a date.
+let PERIOD='latest';
+try{PERIOD=localStorage.getItem('qd_period')||'latest';}catch(e){}
+let PIDX=null,pidxLoading=null;
+const PCACHE={},ROWS={};
+const NO_PERIOD=['classics','anchors','map','pmap','pdf','ask','cv'];
+const _isMonth=k=>/^[0-9]{4}-[0-9]{2}$/.test(k);
+function _periodName(k){
+  if(_isMonth(k))return new Date(k+'-15T12:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'});
+  if(k.slice(0,2)==='y:')return 'All of '+k.slice(2);
+  return k==='pre-2000'?'Before 2000':k==='nodate'?'Undated':k;
+}
+function periodLabel(){return PERIOD==='latest'?'Latest':_periodName(PERIOD);}
+function loadPeriodIndex(){
+  if(PIDX)return Promise.resolve(PIDX);
+  if(!pidxLoading)pidxLoading=fetch('periods.json',{cache:'no-cache'})
+    .then(r=>r.ok?r.json():null).catch(()=>null)
+    .then(j=>{PIDX=j||{periods:[],extra:{}};fillPeriods();return PIDX;});
+  return pidxLoading;
+}
+function fillPeriods(){
+  const ps=(PIDX&&PIDX.periods)||[], fmt=n=>Number(n||0).toLocaleString('en-GB');
+  const months=ps.filter(p=>_isMonth(p.k)), rest=ps.filter(p=>!_isMonth(p.k));
+  let h='<option value="latest">Latest</option>';
+  [...new Set(months.map(p=>p.k.slice(0,4)))].forEach(y=>{
+    const ms=months.filter(p=>p.k.slice(0,4)===y);
+    h+=`<optgroup label="${y}"><option value="y:${y}">All of ${y} (${fmt(ms.reduce((a,p)=>a+p.n,0))})</option>`+
+      ms.map(p=>`<option value="${p.k}">${esc(_periodName(p.k))} (${fmt(p.n)})</option>`).join('')+'</optgroup>';
+  });
+  if(rest.length)h+='<optgroup label="Earlier">'+
+    rest.map(p=>`<option value="${p.k}">${esc(_periodName(p.k))} (${fmt(p.n)})</option>`).join('')+'</optgroup>';
+  const sel=$('period');sel.innerHTML=h;
+  if(![...sel.options].some(o=>o.value===PERIOD))PERIOD='latest';
+  sel.value=PERIOD;
+}
+// The month a record belongs to, by its own date -- the rule of
+// portal._period_key, for records from other files (Saved, Added, Weekly).
+function _recMonth(x){
+  const d=String(x.date||x.seen||x.at||x.year||x.yr||'');
+  return d.length>=7&&d[4]==='-'?d.slice(0,7):d.slice(0,4);
+}
+function inKey(x,key){
+  if(key==='latest'||key==='all')return true;
+  const m=_recMonth(x);
+  if(!m)return key==='nodate';
+  if(key.slice(0,2)==='y:')return m.slice(0,4)===key.slice(2);
+  if(_isMonth(key))return m.slice(0,7)===key;
+  if(key==='pre-2000')return m.slice(0,4)<'2000';
+  return m.slice(0,4)===key;
+}
+const inPeriod=x=>inKey(x,PERIOD);
+function _fetchShard(f){
+  if(!PCACHE[f])PCACHE[f]=fetch('p/'+f).then(r=>{if(!r.ok)throw new Error(f);return r.json();})
+    .then(rows=>{rows.forEach(x=>{if(x.url&&!ITEM_BY_URL[x.url])ITEM_BY_URL[x.url]=x;});return rows;})
+    .catch(e=>{delete PCACHE[f];throw e;});
+  return PCACHE[f];
+}
+// The rows for a key -- a period, 'all', or one of the two extra lists
+// ('watched', 'prac') -- or null while they load; `again` re-renders after.
+function rowsFor(key,again){
+  if(ROWS[key])return ROWS[key];
+  if(ROWS['?'+key])return null;
+  ROWS['?'+key]=1;
+  const v=VIEW;
+  loadPeriodIndex().then(ix=>{
+    const ps=ix.periods||[];
+    if(!ps.length)    // an older deploy without periods.json: the one big archive
+      return fetchArchive().then(a=>key==='watched'?a.filter(x=>x.watchlist)
+        :key==='prac'?a.filter(isPrac):a.filter(x=>inKey(x,key)));
+    let files;
+    if(key==='watched'||key==='prac')files=ix.extra&&ix.extra[key]?[ix.extra[key]]:[];
+    else if(key==='all')files=ps.map(p=>p.f);
+    else if(key.slice(0,2)==='y:')files=ps.filter(p=>_isMonth(p.k)&&p.k.slice(0,4)===key.slice(2)).map(p=>p.f);
+    else files=ps.filter(p=>p.k===key).map(p=>p.f);
+    return Promise.all(files.map(_fetchShard)).then(parts=>[].concat(...parts));
+  }).then(rows=>{ROWS[key]=rows;delete ROWS['?'+key];if(VIEW===v&&again)again();})
+  .catch(()=>{delete ROWS['?'+key];
+    if(VIEW===v)$('view').innerHTML='<div class="empty">Could not load these papers. Try Refresh.</div>';});
+  return null;
+}
+// what a list view starts from: the chosen period, or for Latest its own list
+function periodPool(latestKey,again){return rowsFor(PERIOD==='latest'?latestKey:PERIOD,again);}
+function _loading(what){$('view').innerHTML='<div class="empty">Loading '+esc(what||'papers')+'\u2026</div>';}
 const TOPICS=__TOPICS_JSON__;
 const SLEEVES=__SLEEVES_JSON__;
 const SLEEVE_LABEL=Object.fromEntries(SLEEVES);
@@ -1256,10 +1461,10 @@ function toggleSave(ev,btn){
 }
 function renderSaved(){
   const q=$('q').value.toLowerCase().trim();
-  const rows=sleeveFilter(Object.values(SAVED))
+  const rows=sleeveFilter(Object.values(SAVED)).filter(inPeriod)
     .filter(x=>!q||(x.title+' '+(x.authors||'')+' '+(x.source||x.journal||'')).toLowerCase().includes(q))
     .sort((a,b)=>(b._savedAt||0)-(a._savedAt||0));
-  $('view').innerHTML=`<div class="dateline">Saved <span class="n">· ${rows.length} papers · this browser only</span></div>`+
+  $('view').innerHTML=`<div class="dateline">Saved <span class="n">\u00b7 ${rows.length} papers${PERIOD==='latest'?'':' dated '+esc(periodLabel())} \u00b7 this browser only</span></div>`+
     (rows.length?rows.map(x=>entry(x)).join(''):'<div class="empty">Nothing saved yet — click the ☆ on any paper.</div>');
 }
 
@@ -1280,7 +1485,7 @@ function renderAdded(){
   const hit=s=>!q||String(s||'').toLowerCase().includes(q);
   const seen=new Set(ADDED.map(r=>String(r.id||'').toLowerCase()));
   const waiting=Object.keys(QUEUED).filter(k=>!seen.has(k.toLowerCase())&&hit(k)).sort((a,b)=>QUEUED[b]-QUEUED[a]);
-  const rows=ADDED.filter(r=>hit((r.title||'')+' '+(r.id||'')+' '+(r.authors||'')));
+  const rows=ADDED.filter(r=>inKey({date:r.at},PERIOD)).filter(r=>hit((r.title||'')+' '+(r.id||'')+' '+(r.authors||'')));
   const n={added:0,already:0,unresolved:0};rows.forEach(r=>{n[r.status]=(n[r.status]||0)+1;});
   const day=s=>{const d=new Date(String(s).length>10?s:String(s)+'T12:00:00');return isNaN(d)?String(s||''):d.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});};
   const one=r=>{
@@ -1529,8 +1734,12 @@ function _strengthScore(x){
   return Math.max(0,Math.min(100,Math.round((g+t)/6*50+np*50)));
 }
 function renderRecent(){
-  const cs=sinceDays(7);
-  const pool=(cs?DATA.filter(x=>(x.seen||'')>=cs):DATA).filter(x=>x.score!=null&&!isPrac(x));
+  let base;
+  if(PERIOD==='latest'){
+    if(!DATA_READY){_loading();return;}
+    const cs=sinceDays(7);base=cs?DATA.filter(x=>(x.seen||'')>=cs):DATA;
+  }else{base=rowsFor(PERIOD,renderRecent);if(!base){_loading(periodLabel());return;}}
+  const pool=base.filter(x=>x.score!=null&&!isPrac(x));
   // strict lane: relevance posterior at/above the bar AND a genuinely novel,
   // non-provisional contribution -- the "genuinely strong" set
   const strict=pool.filter(x=>x.score>=RELEVANCE_CONFIDENCE_PCT&&x.contribution===3&&!x.contribution_provisional);
@@ -1545,12 +1754,12 @@ function renderRecent(){
   const _rk=x=>(x.novelty_posterior||0)*(x.reputation||1);
   const top=strict.slice().sort((a,b)=>
     _rk(b)-_rk(a)||(b.generality||0)-(a.generality||0)||byDate(a,b)
-  ).slice(0,20);
+  ).slice(0,PERIOD==='latest'?20:50);
   const rows=[...watched.sort(byDate),...top]
     .filter(x=>!seen.has(x.url)&&seen.add(x.url))
     .map(x=>({...x,_displayScore:_strengthScore(x),_displayLabel:'strength'}));
   const note=watched.length?` · incl. ${watched.length} from watched authors`:'';
-  $('view').innerHTML=`<div class="dateline">Last 7 days · genuinely strong <span class="n">· ${top.length} of ${strict.length} that cleared the bar${note} — the rest are in Archive</span></div>`+grouped(rows);
+  $('view').innerHTML=`<div class="dateline">${PERIOD==='latest'?'Last 7 days':esc(periodLabel())} \u00b7 genuinely strong <span class="n">· ${top.length} of ${strict.length} that cleared the bar${note} — the rest are in Archive</span></div>`+grouped(rows);
 }
 // Watched authors -- everything your roster published, mirroring the email's
 // "★ Watched authors" section: you trust the person, so anything they wrote
@@ -1562,17 +1771,17 @@ function renderRecent(){
 // days, which hid nearly everything the roster ever published.
 let watchedPage=0;
 function renderWatched(){
-  if(!ARCHIVE_DATA){loadArchive(renderWatched);return;}
+  const pool=periodPool('watched',renderWatched);
+  if(!pool){_loading('watched-author papers');return;}
   const q=$('q').value.toLowerCase().trim();
   const seen=new Set();
-  let rows=tagFilter(sleeveFilter(ARCHIVE_DATA))
+  let rows=tagFilter(sleeveFilter(pool))
     .filter(x=>x.watchlist&&x.relevance_category&&x.relevance_category!=='off_topic'&&!isPrac(x))
     .filter(x=>!q||(x.title+' '+x.authors+' '+x.source+' '+(x.watchlist_author||'')).toLowerCase().includes(q))
     .slice().sort(byDate)
     .filter(x=>!seen.has(x.url)&&seen.add(x.url))
     // for a watched paper the score is a LABEL not a gate -- say "relevance N"
     .map(x=>({...x,_displayScore:x.score,_displayLabel:'relevance'}));
-  _fillMonths(rows);
   rows=_monthSort(rows);
   const roster=new Set(rows.map(x=>x.watchlist_author).filter(Boolean));
   const note=roster.size?` from ${roster.size} watched author${roster.size===1?'':'s'}`:'';
@@ -1580,24 +1789,12 @@ function renderWatched(){
   const remaining=rows.length-shownCount;
   const more=remaining>0?`<button class="loadmore" id="watchmore">Show ${Math.min(ARCHIVE_PAGE_SIZE,remaining)} more <span class="n">(${remaining} left)</span></button>`:'';
   $('view').innerHTML=`<div class="dateline">Watched authors · ${esc(_monthLabel())} <span class="n">· ${rows.length} paper${rows.length===1?'':'s'}${note} · ${$('fsort').value==='top'?'top scored':'newest first'} — off-topic name-matches filtered out</span>${tagNote()}</div>`+
-    (rows.length?rows.slice(0,shownCount).map(x=>entry(x)).join(''):'<div class="empty">No watched-author papers for this month.</div>')+more;
+    (rows.length?rows.slice(0,shownCount).map(x=>entry(x)).join(''):'<div class="empty">No watched-author papers for this period.</div>')+more;
   if(remaining>0)$('watchmore').onclick=()=>{watchedPage++;renderWatched();};
 }
-// Month filter and order, shared by Watched and Archive. The month is the
-// paper's own date, falling back to when it was first seen.
-const _monthOf=x=>String(x.date||x.seen||'').slice(0,7);
-function _fillMonths(rows){
-  const sel=$('fmonth'), keep=sel.value, n={};
-  rows.forEach(x=>{const m=_monthOf(x);if(m.length===7&&m[4]==='-')n[m]=(n[m]||0)+1;});
-  const ms=Object.keys(n).sort().reverse();
-  const fmt=m=>new Date(m+'-15T12:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'});
-  sel.innerHTML=`<option value="">All months (${rows.length})</option>`+ms.map(m=>`<option value="${m}">${fmt(m)} (${n[m]})</option>`).join('');
-  sel.value=n[keep]?keep:'';
-}
-function _monthLabel(){const s=$('fmonth');return s.value?s.options[s.selectedIndex].text.replace(/ [(].*/,''):'all months';}
+// Order, shared by Watched and Archive. The month is the Period picker's now.
+function _monthLabel(){return PERIOD==='latest'?'all dates':periodLabel();}
 function _monthSort(rows){
-  const m=$('fmonth').value;
-  if(m)rows=rows.filter(x=>_monthOf(x)===m);
   if($('fsort').value==='top')rows=rows.slice().sort((a,b)=>(b.score==null?-1:b.score)-(a.score==null?-1:a.score)||byDate(a,b));
   return rows;
 }
@@ -3958,9 +4155,12 @@ function loadNBER(cb){
 }
 function renderNBER(){
   if(!NBER_LOADED){loadNBER(renderNBER);return;}
-  const keys=Object.keys(NBER).filter(k=>/^\\d{4}-\\d{2}$/.test(k)).sort().reverse();
-  if(!keys.length){$('view').innerHTML='<div class="empty">No NBER data yet — run tools/backfill_nber.py.</div>';return;}
-  const m=$('nbermonth').value||keys[0];
+  const allk=Object.keys(NBER).filter(_isMonth).sort().reverse();
+  if(!allk.length){$('view').innerHTML='<div class="empty">No NBER data yet \u2014 run tools/backfill_nber.py.</div>';return;}
+  const keys=allk.filter(k=>inKey({date:k},PERIOD));
+  if(!keys.length){$('view').innerHTML='<div class="empty">No NBER working papers for '+esc(periodLabel())+'.</div>';return;}
+  const m=keys.indexOf($('nbermonth').value)>=0?$('nbermonth').value:keys[0];
+  $('nbermonth').value=m;
   const q=$('q').value.toLowerCase().trim();
   // sort by citations desc within the month so potential classics rise to top
   const rows=(NBER[m]||[]).filter(x=>!q||(x.title+' '+(x.authors||'')).toLowerCase().includes(q))
@@ -4113,8 +4313,13 @@ document.addEventListener('click',e=>{
 function renderForYou(){
   if(!COT&&!cotFailed){loadCOT(renderForYou);}
   const q=$('q').value.toLowerCase().trim();
-  const cs=sinceDays(21);
-  const pool=(cs?DATA.filter(x=>(x.seen||'')>=cs):DATA)
+  let base;
+  if(PERIOD==='latest'){
+    if(!DATA_READY){_loading();return;}
+    const cs=sinceDays(21);base=cs?DATA.filter(x=>(x.seen||'')>=cs):DATA;
+  }else{base=rowsFor(PERIOD,renderForYou);if(!base){_loading(periodLabel());return;}}
+  const FY_WIN=PERIOD==='latest'?'last 21 days':esc(periodLabel());
+  const pool=base
     .filter(x=>!q||(x.title+' '+x.authors+' '+x.source).toLowerCase().includes(q));
   // keyword-fit nudged by author reputation (same bounded multiplier as
   // everywhere else), so a strong-author match ranks a touch higher
@@ -4139,11 +4344,11 @@ function renderForYou(){
       `\u00b7 Leveraged Funds &amp; Managed Money net \u00b7 ${asof}</span></div>`+
     (cotLoading&&!COT?'<div class="empty">Loading positioning\u2026</div>':cotPanelHTML())+
     `<div class="band">Desk notes<span class="sub">practitioner &amp; house `+
-      `research \u00b7 last 21 days \u00b7 ${prac.length}</span></div>`+
+      `research \u00b7 ${FY_WIN} \u00b7 ${prac.length}</span></div>`+
     (prac.length?byCategory(prac,byFy)
       :'<div class="empty">No desk notes matched in the last 3 weeks.</div>')+
     `<div class="band">Papers<span class="sub">journals &amp; preprints `+
-      `\u00b7 last 21 days \u00b7 ${acad.length}</span></div>`+
+      `\u00b7 ${FY_WIN} \u00b7 ${acad.length}</span></div>`+
     (acad.length?byCategory(acad,byFy)
       :'<div class="empty">No papers matched strongly in the last 3 weeks.</div>');
 }
@@ -4211,12 +4416,12 @@ let pracPage=0,pracSrcFilled=false,archSrcFilled=false;
 // The Archive dropdown is built from ARCHIVE_DATA, not DATA: a journal whose
 // papers are all older than the 60-day window -- which after the backfill is
 // most of them -- has no entry otherwise.
-function _fillArchiveSources(){
-  if(archSrcFilled||!ARCHIVE_DATA)return;
-  archSrcFilled=true;
+function _fillArchiveSources(rows){
+  if(archSrcFilled===rows||!rows)return;
+  archSrcFilled=rows;
   const sel=$('asrc'), keep=sel.value;
   const counts={};
-  ARCHIVE_DATA.filter(x=>!isPrac(x)).forEach(x=>{
+  rows.filter(x=>!isPrac(x)).forEach(x=>{
     const k=_asource(x); counts[k]=(counts[k]||0)+1;
   });
   sel.innerHTML='';
@@ -4226,27 +4431,27 @@ function _fillArchiveSources(){
   sel.value=[...sel.options].some(o=>o.value===keep)?keep:'all';
 }
 function renderPractitioners(){
-  if(!ARCHIVE_DATA){loadArchive(renderPractitioners);return;}
+  const pool=periodPool('prac',renderPractitioners);
+  if(!pool){_loading('practitioner posts');return;}
   // The source dropdown was built from DATA at init, so a publisher whose
   // posts are all older than the 60-day window had no option at all. Rebuild
   // it from the archive the first time we get here, preserving the selection.
-  _fillArchiveSources();
-  if(!pracSrcFilled){
-    pracSrcFilled=true;
+  if(pracSrcFilled!==pool){
+    pracSrcFilled=pool;
     const sel=$('psrc'), keep=sel.value;
     sel.innerHTML='';
     sel.add(new Option('All sources','all'));
-    [...new Set(ARCHIVE_DATA.filter(isPrac).map(_psource))].sort()
+    [...new Set(pool.filter(isPrac).map(_psource))].sort()
       .forEach(s=>sel.add(new Option(s,s)));
     sel.value=[...sel.options].some(o=>o.value===keep)?keep:'all';
   }
   const q=$('q').value.toLowerCase().trim();
   const src=$('psrc').value||'all';
-  const rows=tagFilter(sleeveFilter(ARCHIVE_DATA)).filter(isPrac)
+  const rows=tagFilter(sleeveFilter(pool)).filter(isPrac)
     .filter(x=>src==='all'||_psource(x)===src)
     .filter(x=>!q||(x.title+' '+x.authors+' '+x.source+' '+(x.summary||'')).toLowerCase().includes(q))
     .slice().sort(byDate);
-  let h=`<div class="dateline">Practitioner &amp; house research <span class="n">· ${rows.length} posts · by source · latest first</span>${tagNote()}</div>`;
+  let h=`<div class="dateline">Practitioner &amp; house research${PERIOD==='latest'?'':' \u00b7 '+esc(periodLabel())} <span class="n">\u00b7 ${rows.length} posts · by source · latest first</span>${tagNote()}</div>`;
   if(!rows.length){$('view').innerHTML=h+'<div class="empty">No matches.</div>';return;}
   // Paginated, like Archive: this list is now thousands of entries deep, and
   // rendering every card at once is what made Archive itself feel slow.
@@ -4267,15 +4472,16 @@ function loadArchive(cb){
   if(ARCHIVE_DATA){cb();return;}
   if(archiveLoading)return;
   archiveLoading=true;
-  $('view').innerHTML='<div class="empty">Loading the full archive…</div>';
+  const v=VIEW;
+  $('view').innerHTML='<div class="empty">Loading the full archive\u2026</div>';
   fetchArchive().then(d=>{
     ARCHIVE_DATA=d;
     d.forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
     archiveLoading=false;
-    if(VIEW==='archive')cb();
+    if(VIEW===v)cb();
   }).catch(()=>{
     archiveLoading=false;
-    if(VIEW==='archive')$('view').innerHTML='<div class="empty">Could not load the archive.</div>';
+    if(VIEW===v)$('view').innerHTML='<div class="empty">Could not load the archive.</div>';
   });
 }
 let archivePage=0;
@@ -4284,9 +4490,10 @@ const ARCHIVE_PAGE_SIZE=100;
 // sort. It exists as its own tab so it survives a reload and a tab switch,
 // which a transient filter does not.
 function renderSleeve(key){
-  if(!ARCHIVE_DATA){loadArchive(()=>renderSleeve(key));return;}
+  const pool=periodPool('all',()=>renderSleeve(key));
+  if(!pool){_loading(PERIOD==='latest'?'the archive':periodLabel());return;}
   const q=$('q').value.toLowerCase().trim();
-  const rows=sleeveFilter(ARCHIVE_DATA,key).filter(x=>!isPrac(x))
+  const rows=sleeveFilter(pool,key).filter(x=>!isPrac(x))
     .filter(x=>!q||(x.title+' '+x.authors+' '+x.source).toLowerCase().includes(q))
     .slice().sort(byDate);
   const shownCount=Math.min(rows.length,(archivePage+1)*ARCHIVE_PAGE_SIZE);
@@ -4299,19 +4506,19 @@ function renderSleeve(key){
   if(remaining>0)$('slmore').onclick=()=>{archivePage++;renderSleeve(key);};
 }
 function renderArchive(){
-  if(!ARCHIVE_DATA){loadArchive(renderArchive);return;}
-  _fillArchiveSources();
+  const pool=periodPool('all',renderArchive);
+  if(!pool){_loading(PERIOD==='latest'?'the full archive (the first time only: the browser keeps it)':periodLabel());return;}
+  _fillArchiveSources(pool);
   const q=$('q').value.toLowerCase().trim();
   const t=$('topic').value||'all';
   const asrc=$('asrc').value||'all';
-  let rows=tagFilter(sleeveFilter(ARCHIVE_DATA)).filter(x=>!isPrac(x)&&(t==='all'||((x.topic||'Other')===t)))
+  let rows=tagFilter(sleeveFilter(pool)).filter(x=>!isPrac(x)&&(t==='all'||((x.topic||'Other')===t)))
     .filter(x=>asrc==='all'||_asource(x)===asrc)
     .filter(x=>!PDF_ONLY||!!_pdfUrl(x))
     .filter(x=>!q||(x.title+' '+x.authors+' '+x.source+' '+(x.topic||'')).toLowerCase().includes(q))
     .slice().sort(byDate);
-  _fillMonths(rows);
   rows=_monthSort(rows);
-  const label=(t==='all'?'All topics':t)+($('fmonth').value?' · '+_monthLabel():'');
+  const label=(t==='all'?'All topics':t)+(PERIOD==='latest'?'':' \u00b7 '+periodLabel());
   // paginated -- rendering thousands of animated cards at once is what
   // actually made Archive itself feel slow, independent of fetch time
   const shownCount=Math.min(rows.length,(archivePage+1)*ARCHIVE_PAGE_SIZE);
@@ -4353,10 +4560,59 @@ function monthlyEntry(x,rank){
       <div class="subs">${subs}</div>
     </div></div>`;
 }
+// monthly.json and classics.json were fetched on every page load, with
+// data.json, although only their own tabs read them.
+let MONTHLY_LOADED=false,monthlyLoading=false,CLASSICS_LOADED=false,classicsLoading=false;
+function loadMonthly(cb){
+  if(MONTHLY_LOADED){cb();return;}
+  if(monthlyLoading)return;
+  monthlyLoading=true;_loading('monthly picks');
+  const v=VIEW;
+  fetch('monthly.json').then(r=>r.json()).catch(()=>({})).then(mo=>{
+    MONTHLY=mo||{};MONTHLY_LOADED=true;monthlyLoading=false;
+    Object.keys(MONTHLY).filter(_isMonth).sort().reverse()
+      .forEach(m=>$('month').add(new Option(new Date(m+"-01").toLocaleString('en',{month:'long',year:'numeric'}),m)));
+    Object.values(MONTHLY).forEach(arr=>(arr||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;}));
+    if(VIEW===v)cb();
+  });
+}
+function loadClassics(cb){
+  if(CLASSICS_LOADED){cb();return;}
+  if(classicsLoading)return;
+  classicsLoading=true;_loading('classics');
+  const v=VIEW;
+  fetch('classics.json').then(r=>r.json()).catch(()=>[]).then(c=>{
+    CLASSICS=c;CLASSICS_LOADED=true;classicsLoading=false;
+    const g=classicsGroups();
+    if(Object.keys(g.topics).length){
+      const og=document.createElement('optgroup');og.label='Seminal \u2014 by topic';
+      Object.keys(g.topics).forEach(t=>og.appendChild(new Option(t,'topic:'+t)));
+      $('jsel').appendChild(og);
+    }
+    const og2=document.createElement('optgroup');og2.label='Most cited \u2014 by journal';
+    og2.appendChild(new Option('Overall (all finance)','__overall'));
+    Object.keys(g.journals).forEach(name=>og2.appendChild(new Option(name,name)));
+    $('jsel').appendChild(og2);
+    if((g.modern||[]).length){
+      const og3=document.createElement('optgroup');og3.label='Emerging';
+      og3.appendChild(new Option('Modern \u2014 flagged','__modern'));
+      $('jsel').appendChild(og3);
+    }
+    (g.overall||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
+    Object.values(g.journals||{}).forEach(arr=>(arr||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;}));
+    Object.values(g.topics||{}).forEach(arr=>(arr||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;}));
+    (g.modern||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
+    if(VIEW===v)cb();
+  });
+}
 function renderMonthly(){
-  const keys=Object.keys(MONTHLY).filter(k=>/^\\d{4}-\\d{2}$/.test(k)).sort().reverse();
-  if(!keys.length){$('view').innerHTML='<div class="empty">No monthly picks yet — the next run fills this.</div>';return;}
-  const m=$('month').value||keys[0];
+  if(!MONTHLY_LOADED){loadMonthly(renderMonthly);return;}
+  const all=Object.keys(MONTHLY).filter(_isMonth).sort().reverse();
+  if(!all.length){$('view').innerHTML='<div class="empty">No monthly picks yet \u2014 the next run fills this.</div>';return;}
+  const keys=all.filter(k=>inKey({date:k},PERIOD));
+  if(!keys.length){$('view').innerHTML='<div class="empty">No monthly picks for '+esc(periodLabel())+'.</div>';return;}
+  const m=keys.indexOf($('month').value)>=0?$('month').value:keys[0];
+  $('month').value=m;
   const q=$('q').value.toLowerCase().trim();
   const rows=(MONTHLY[m]||[]).filter(x=>!q||(x.title+' '+x.authors+' '+(x.journal||'')).toLowerCase().includes(q));
   const label=new Date(m+"-01").toLocaleString('en',{month:'long',year:'numeric'});
@@ -4393,8 +4649,10 @@ function weeklyRow(x){
 function renderWeekly(){
   if(!WEEKLY){loadWeekly(renderWeekly);return;}
   if(!WEEKLY.length){$('view').innerHTML='<div class="empty">No weekly digest editions yet. They are read from the inbox on the next digest run.</div>';return;}
-  const d=$('wkedition').value||WEEKLY[0].date;
-  const e=WEEKLY.find(x=>x.date===d)||WEEKLY[0];
+  const eds=WEEKLY.filter(x=>inKey({date:x.date},PERIOD));
+  if(!eds.length){$('view').innerHTML='<div class="empty">No weekly digest editions in '+esc(periodLabel())+'.</div>';return;}
+  const e=eds.find(x=>x.date===$('wkedition').value)||eds[0];
+  $('wkedition').value=e.date;
   const q=$('q').value.toLowerCase().trim();
   const rows=e.items.filter(x=>!q||((x.title||'')+' '+(x.authors||'')).toLowerCase().includes(q));
   const have=e.items.filter(x=>x.in_archive).length;
@@ -4440,6 +4698,7 @@ function renderCanon(g,topic){
     (rows.length?rows.map(canonEntry).join(''):'<div class="empty">No papers.</div>');
 }
 function renderClassics(){
+  if(!CLASSICS_LOADED){loadClassics(renderClassics);return;}
   const g=classicsGroups(),sel=$('jsel').value||'__overall';
   if(sel.slice(0,6)==='topic:'){renderCanon(g,sel.slice(6));return;}
   if(sel==='__modern'){renderModern(g);return;}
@@ -4457,7 +4716,101 @@ function renderClassics(){
       ${x.summary?`<div class="summary">${esc(x.summary)}</div>`:''}</div></div>`).join('')
       :'<div class="empty">No history generated yet — run backfill.py.</div>');
 }
-function render(){if(VIEW.slice(0,3)==='sl:'){renderSleeve(VIEW.slice(3));return;}
+// ---------------------------------------------------------- Home
+// The landing page: one tile per destination, grouped by intent, each with a
+// count for the chosen period. Every other page carries a Home button in the
+// breadcrumb above it, and the rail's Home button and the masthead lead here.
+const _svg=d=>'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+d+'"/></svg>';
+const HOME_ICON=_svg('M3 11l9-7 9 7 M5 10v10h14V10 M10 20v-6h4v6');
+const TILES=[
+  ['Read what\u2019s new',[
+    ['recent','Recent','The genuinely strong papers: the last 7 days, or the whole chosen period.','M4 5h16v14H4z M8 9h8 M8 13h8 M8 17h5'],
+    ['foryou','For You','Systematic macro and CTA matches, with CFTC positioning.','M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z'],
+    ['watched','Watched authors','Every paper from your roster of watched authors.','M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z M12 9.2a2.8 2.8 0 1 0 0 5.6a2.8 2.8 0 1 0 0-5.6'],
+    ['practitioners','Practitioners','House research and quant blogs, by source.','M5 4h11l3 3v13H5z M8 10h8 M8 14h8 M8 18h5'],
+    ['weekly','Weekly digest','Editions of the Macro Quant Digest email.','M3 6h18v12H3z M3 7l9 6 9-6'],
+    ['monthly','Monthly picks','The top new journal papers of each month.','M4 5h16v15H4z M4 10h16 M9 3v4 M15 3v4'],
+    ['nber','NBER','Asset-pricing working papers, by month.','M4 20V9l8-5 8 5v11 M8 20v-7 M12 20v-7 M16 20v-7 M3 20h18'],
+  ]],
+  ['Explore',[
+    ['archive','Archive','Every paper, with topic, source and PDF filters.','M3 5h18v4H3z M5 9v11h14V9 M10 13h4'],
+    ['map','Map','The archive laid out by topic.','M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z M9 4v14 M15 6v14'],
+    ['classics','Classics','The most-cited papers, by journal and topic.','M5 4h10a4 4 0 0 1 4 4v12H9a4 4 0 0 1-4-4z M9 8h6'],
+    ['anchors','Anchors','The foundational books for a macro desk.','M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z M4 19V5'],
+  ]],
+  ['Ask and review',[
+    ['ask','Ask','Question the archive; answers cite the papers.','M4 5h16v11H9l-5 4z M8 9h8 M8 12h5'],
+    ['cv','CV review','Read a CV against the archive.','M7 3h7l4 4v14H7z M14 3v4h4 M10 12h5 M10 16h5'],
+  ]],
+  ['Your shelf',[
+    ['saved','Saved','Papers you starred, synced with the phone app.','M6 3h12v18l-6-4-6 4z'],
+    ['added','Added to archive','Add a paper by DOI or arXiv id; the register of what you added.','M12 5v14 M5 12h14'],
+  ]],
+];
+const _fmtN=n=>Number(n||0).toLocaleString('en-GB');
+function _tileStat(v,pool){
+  const late=PERIOD==='latest';
+  if(NO_PERIOD.indexOf(v)>=0)return['Not tied to a date','off'];
+  if(v==='saved')return[_fmtN(Object.values(SAVED).filter(inPeriod).length)+' saved'+(late?'':' \u00b7 '+periodLabel()),''];
+  if(v==='added'||v==='weekly'||v==='monthly'||v==='nber')return[late?'Latest':periodLabel(),'off'];
+  if(v==='foryou')return[late?'Last 21 days':periodLabel(),'off'];
+  if(v==='archive'&&late)return[PIDX&&PIDX.n?_fmtN(PIDX.n)+' papers':'All papers',''];
+  if(!pool)return['Loading\u2026','off'];
+  const np=x=>!isPrac(x);
+  const n={recent:pool.filter(x=>np(x)&&x.score!=null).length,
+    watched:pool.filter(x=>x.watchlist&&x.relevance_category&&x.relevance_category!=='off_topic'&&np(x)).length,
+    practitioners:pool.filter(isPrac).length,
+    archive:pool.filter(np).length}[v];
+  const unit={recent:'scored papers',watched:'papers',practitioners:'posts',archive:'papers'}[v];
+  return[_fmtN(n)+' '+unit+(late?' \u00b7 last 60 days':''),''];
+}
+function renderHome(){
+  const late=PERIOD==='latest';
+  const pool=late?(DATA_READY?DATA:null):rowsFor(PERIOD,renderHome);
+  const num=f=>pool?_fmtN(f(pool)):'\u2026';
+  const fresh=MAXSEEN?'Data as of '+esc(MAXSEEN):'Loading the latest papers\u2026';
+  let h=`<div class="homepage"><div class="hero"><div><h1>The Quant Research Digest</h1>
+    <p>${fresh} \u00b7 Period: <b>${esc(periodLabel())}</b>. Change it in the left rail and every tab follows.</p></div>
+    <div class="hstat"><div><b>${num(p=>p.filter(x=>!isPrac(x)).length)}</b><span>${late?'Papers \u00b7 60 days':esc(periodLabel())}</span></div>
+    <div><b>${num(p=>p.filter(x=>!isPrac(x)&&x.score!=null&&x.score>=RELEVANCE_CONFIDENCE_PCT).length)}</b><span>Cleared the bar</span></div>
+    <div><b>${PIDX&&PIDX.n?_fmtN(PIDX.n):'\u2026'}</b><span>In the archive</span></div></div></div>`;
+  TILES.forEach(([g,items],gi)=>{
+    h+=`<div class="hgroup">${esc(g)}</div><div class="tiles">`+items.map(([v,t,d,ic])=>{
+      const st=_tileStat(v,pool);
+      return `<button class="tile" data-go="${v}"><span class="ic">${_svg(ic)}</span><span class="tt">${esc(t)}</span>`+
+        `<span class="td">${esc(d)}</span><span class="ts ${st[1]}">${esc(st[0])}</span></button>`;
+    }).join('')+'</div>';
+    if(gi===0){
+      h+='<div class="hgroup">Desk sleeves</div><div class="chips">'+SLEEVES.filter(([k])=>k!=='other').map(([k,lab])=>{
+        const n=pool?pool.filter(x=>!isPrac(x)&&(x.sleeves||[]).indexOf(k)>=0).length:null;
+        return `<button class="chip" data-sleeve-go="${k}">${esc(lab)}${n==null?'':'<span>'+_fmtN(n)+'</span>'}</button>`;
+      }).join('')+'</div>';
+    }
+  });
+  $('view').innerHTML=h+'</div>';
+}
+$('view').addEventListener('click',e=>{
+  if(VIEW!=='home')return;
+  const t=e.target.closest('[data-go]');
+  if(t){setView(t.dataset.go);return;}
+  const c=e.target.closest('[data-sleeve-go]');
+  if(c){SLEEVE=c.dataset.sleeveGo;archivePage=0;setView('archive');}
+});
+const VIEW_NAME={recent:'Recent',foryou:'For You',watched:'Watched authors',nber:'NBER',monthly:'Monthly picks',
+  weekly:'Weekly digest',practitioners:'Practitioners',archive:'Archive',map:'Map',pmap:'Paper map',pdf:'PDF',
+  classics:'Classics',anchors:'Anchors',ask:'Ask',cv:'CV review',saved:'Saved',added:'Added to archive'};
+const GROUP_NAME={papers:'Papers',ask:'Ask',shelf:'Shelf',saved:'Saved'};
+function renderCrumbs(){
+  const c=$('crumbs');
+  if(VIEW==='home'){c.innerHTML='';return;}
+  const name=VIEW.slice(0,3)==='sl:'?(SLEEVE_LABEL[VIEW.slice(3)]||VIEW.slice(3)):(VIEW_NAME[VIEW]||VIEW);
+  c.innerHTML=`<button class="home" id="crumbhome" title="Back to the home page (h)">${HOME_ICON}Home</button>`+
+    `<span class="sep">\u203a</span><span>${esc(GROUP_NAME[GROUP_OF[VIEW]]||'')}</span><span class="sep">\u203a</span><b>${esc(name)}</b>`+
+    `<span class="per">${NO_PERIOD.indexOf(VIEW)>=0?'Not tied to a date':'Period \u00b7 '+esc(periodLabel())}</span>`;
+  $('crumbhome').onclick=()=>setView('home');
+}
+function render(){renderCrumbs();if(VIEW==='home'){renderHome();return;}
+  if(VIEW.slice(0,3)==='sl:'){renderSleeve(VIEW.slice(3));return;}
   if(VIEW==="map"){renderMap();return;}
   if(VIEW==="pmap"){renderPaperMap();return;}
   if(VIEW==="pdf"){renderPdf();return;}
@@ -4493,7 +4846,27 @@ function setGroup(g){
 // monthly.json are written by separate exporters that don't include sleeves,
 // so offering the facet there would be a control that silently does nothing.
 const SLEEVE_VIEWS=['recent','foryou','watched','archive','saved'];
-function setView(v){
+const FILTER_IDS=['month','nbermonth','wkedition','jsel','cat','topic','psrc','asrc','pdfonly','fsort'];
+function _hashView(){
+  const h=decodeURIComponent(location.hash.slice(1));
+  return h&&h!=='pdf'&&h!=='pmap'&&ALL_VIEWS.indexOf(h)>=0?h:'home';
+}
+addEventListener('popstate',()=>setView(_hashView(),true));
+function setView(v,fromHistory){
+  if(!fromHistory&&_hashView()!==v)
+    history.pushState(null,'',v==='home'?location.pathname+location.search:'#'+encodeURIComponent(v));
+  $('listcol').scrollTop=0;
+  if(v==='home'){
+    VIEW='home';
+    ALL_VIEWS.forEach(k=>{const b=$('t-'+k);if(b)b.classList.remove('on');});
+    Object.keys(GROUPS).forEach(k=>$('g-'+k).classList.remove('on'));
+    $('subtabs').style.display='none';
+    FILTER_IDS.forEach(id=>{$(id).style.display='none';});
+    $('tagbar').hidden=true;
+    $('app').classList.add('wide','home');
+    render();return;
+  }
+  $('app').classList.remove('home');
   VIEW=v;ALL_VIEWS.forEach(k=>$('t-'+k).classList.toggle('on',k===v));
   const g=GROUP_OF[v];
   Object.keys(GROUPS).forEach(k=>$('g-'+k).classList.toggle('on',k===g));
@@ -4519,7 +4892,6 @@ function setView(v){
   const arch=(v==="archive"||v.slice(0,3)==='sl:');
   $('asrc').style.display=arch?'':'none';
   $('pdfonly').style.display=arch?'':'none';
-  $('fmonth').style.display=(arch||v==="watched")?'':'none';
   $('fsort').style.display=(arch||v==="watched")?'':'none';
   if(v==="watched")watchedPage=0;
   if(v==="archive"||v.slice(0,3)==='sl:')archivePage=0;
@@ -4543,14 +4915,22 @@ $('t-archive').onclick=()=>setView('archive');
 $('t-map').onclick=()=>setView('map');
 $('t-saved').onclick=()=>setView('saved');
 $('t-added').onclick=()=>setView('added');
-$('q').addEventListener('input',()=>{archivePage=0;pracPage=0;render();});
+$('q').addEventListener('input',()=>{archivePage=0;pracPage=0;
+  if(VIEW==='home'){if($('q').value.trim())setView('archive');return;}
+  render();});
+$('period').addEventListener('change',()=>{
+  PERIOD=$('period').value;
+  try{localStorage.setItem('qd_period',PERIOD);}catch(e){}
+  archivePage=0;watchedPage=0;pracPage=0;render();
+});
+$('homebtn').onclick=()=>setView('home');
+document.querySelector('.brand').onclick=()=>setView('home');
 $('month').addEventListener('change',render);
 $('nbermonth').addEventListener('change',render);
 $('cat').addEventListener('change',render);
 $('topic').addEventListener('change',()=>{archivePage=0;pracPage=0;render();});
 $('psrc').addEventListener('change',()=>{pracPage=0;render();});
 $('asrc').addEventListener('change',()=>{archivePage=0;render();});
-$('fmonth').addEventListener('change',()=>{archivePage=0;watchedPage=0;render();});
 $('fsort').addEventListener('change',()=>{archivePage=0;watchedPage=0;render();});
 $('pdfonly').addEventListener('click',()=>{
   PDF_ONLY=!PDF_ONLY;
@@ -4569,60 +4949,37 @@ $('toggle').onclick=()=>{
 const header=document.querySelector('header');
 addEventListener('scroll',()=>header.classList.toggle('scrolled',scrollY>4),{passive:true});
 syncSavedFromServer();
+// Browser-held state must load BEFORE anything can save it: opening Ask first
+// once left CHATS empty, and the first saveChats() overwrote every stored
+// conversation. Same for PINS and the ingest queue.
+PINS=loadPins();rebuildViews();renderPinTabs();
+loadChats();
+STATE_LOADED=true;
+// The home page paints at once and the papers arrive behind it. This used to
+// wait for data.json, classics.json and monthly.json before drawing anything.
+VIEW=_hashView();
+setView(VIEW,true);
+loadPeriodIndex().then(()=>{if(VIEW==='home')renderHome();});
 Promise.all([
   fetch('data.json').then(r=>r.json()).catch(()=>[]),
-  fetch('classics.json').then(r=>r.json()).catch(()=>[]),
-  fetch('monthly.json').then(r=>r.json()).catch(()=>({})),
   loadFtIndex(),
-]).then(([d,c,mo])=>{
-  DATA=d;CLASSICS=c;MONTHLY=mo||{};
+]).then(([d])=>{
+  DATA=d;DATA_READY=true;
   MAXSEEN=d.reduce((m,x)=>(x.seen||'')>m?(x.seen||''):m,"");
   if(MAXSEEN){
     const days=Math.round((Date.now()-new Date(MAXSEEN))/864e5);
     const ago=days<=0?'today':days===1?'yesterday':days+' days ago';
     const dot=days<=2?'var(--strong)':days<=5?'var(--medium)':'var(--low)';
-    $('freshness').innerHTML=`<span style="color:${dot}">●</span> Data as of ${esc(MAXSEEN)} (${ago})`;
+    $('freshness').innerHTML=`<span style="color:${dot}">\u25cf</span> Data as of ${esc(MAXSEEN)} (${ago})`;
   }
-  Object.keys(MONTHLY).filter(k=>/^\\d{4}-\\d{2}$/.test(k)).sort().reverse()
-    .forEach(m=>$('month').add(new Option(new Date(m+"-01").toLocaleString('en',{month:'long',year:'numeric'}),m)));
   $('topic').add(new Option('All topics','all'));
   TOPICS.forEach(t=>$('topic').add(new Option(t,t)));
   $('psrc').add(new Option('All sources','all'));
   [...new Set(d.filter(isPrac).map(_psource))].sort()
     .forEach(s=>$('psrc').add(new Option(s,s)));
-  const g=classicsGroups();
-  if(Object.keys(g.topics).length){
-    const og=document.createElement('optgroup');og.label='Seminal — by topic';
-    Object.keys(g.topics).forEach(t=>og.appendChild(new Option(t,'topic:'+t)));
-    $('jsel').appendChild(og);
-  }
-  const og2=document.createElement('optgroup');og2.label='Most cited — by journal';
-  og2.appendChild(new Option('Overall (all finance)','__overall'));
-  Object.keys(g.journals).forEach(name=>og2.appendChild(new Option(name,name)));
-  $('jsel').appendChild(og2);
-  if((g.modern||[]).length){
-    const og3=document.createElement('optgroup');og3.label='Emerging';
-    og3.appendChild(new Option('Modern — flagged','__modern'));
-    $('jsel').appendChild(og3);
-  }
-  // registry so a star click on any tab can find the full record by URL,
-  // no matter which of the three JSON files it actually came from
+  // registry so a star click on any tab can find the full record by URL
   d.forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
-  Object.values(MONTHLY).forEach(arr=>(arr||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;}));
-  (g.overall||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
-  Object.values(g.journals||{}).forEach(arr=>(arr||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;}));
-  Object.values(g.topics||{}).forEach(arr=>(arr||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;}));
-  (g.modern||[]).forEach(x=>{if(x.url)ITEM_BY_URL[x.url]=x;});
-  // Browser-held state must load BEFORE anything can save it. This ran inside
-  // loadArchive(), which Ask never calls -- so opening Ask first left CHATS
-  // empty, and the first saveChats() overwrote every stored conversation with
-  // the new one. Same for PINS and the ingest queue.
-  PINS=loadPins();rebuildViews();renderPinTabs();
-  loadChats();
-  STATE_LOADED=true;
-  // setView, not render: render() alone never clears the tag rail's `hidden`
-  // attribute, so the sleeve tags stayed invisible until you switched tabs.
-  setView(VIEW);
+  if(VIEW==='home'||VIEW==='recent'||VIEW==='foryou')render();
 });
 
 // ---------------------------------------------------------- Detail pane
@@ -4705,7 +5062,7 @@ $('detail').addEventListener('click',e=>{
 const KEYS=[['j / k','Next / previous paper'],['/','Search titles and authors'],
   ['\u2318K','Search'],['s','Save or unsave the selected paper'],
   ['p','Open its PDF'],['n','Show its neighbourhood'],
-  ['[ / ]','Previous / next view'],['Esc','Close this panel'],['?','This panel']];
+  ['[ / ]','Previous / next view'],['h','Home page'],['Esc','Close this panel'],['?','This panel']];
 function toggleHelp(force){
   const w=$('helpwrap');
   const show=force!==undefined?force:w.hidden;
@@ -4758,6 +5115,7 @@ addEventListener('keydown',e=>{
     case 'p': {const a=document.querySelector('.entry.on .pdfbtn');
       if(a)openPdf(a.dataset.pdf,a.dataset.pdftitle);break;}
     case 'n': {const b=document.querySelector('.entry.on [data-pmap]');if(b)openPaperMap(b.dataset.pmap);break;}
+    case 'h': setView('home');break;
     case '[': _cycleView(-1);break;
     case ']': _cycleView(1);break;
     default: break;
