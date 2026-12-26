@@ -153,6 +153,9 @@ docs/m/prac.json
 docs/m/watched.json
 docs/weekly.json
 docs/added.json
+# the Period picker's files (portal._write_periods)
+docs/periods.json
+docs/p/
 
 # sha of the portal lists as pulled from R2 (tools/dbsync.py)
 .lists.base.json
