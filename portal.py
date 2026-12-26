@@ -132,6 +132,30 @@ def _write_mobile_feed(docs, data) -> None:
         json.dumps(feed, separators=(",", ":"), default=str), encoding="utf-8")
 
 
+def _mobile_row(x) -> dict:
+    r = {k: x.get(k) for k in _MOBILE_FIELDS}
+    a = r.get("authors") or ""
+    if isinstance(a, list):
+        a = ", ".join(map(str, a))
+    r["authors"] = a if len(a) <= 160 else a[:157].rsplit(",", 1)[0] + ", et al."
+    return {k: v for k, v in r.items() if v not in (None, "", [], False)}
+
+
+def _write_mobile_watched(docs, data) -> None:
+    """docs/m/watched.json: every watched-author paper in the archive, for the
+    phone's Watched list. feed.json stops at 30 days, so the list showed only
+    the last month of the roster. Same rule as the desktop tab and the email:
+    off-topic name-matches and practitioner posts are left out. Read only when
+    Watched is opened."""
+    rows = [_mobile_row(x) for x in data
+            if x.get("watchlist") and x.get("relevance_category")
+            and x.get("relevance_category") != "off_topic"
+            and str(x.get("section")) != "4"]
+    rows.sort(key=lambda r: str(r.get("date") or r.get("seen") or ""), reverse=True)
+    (docs / "m" / "watched.json").write_text(
+        json.dumps(rows, separators=(",", ":"), default=str), encoding="utf-8")
+
+
 def _write_mobile_prac(docs, data) -> None:
     """docs/m/prac.json: every practitioner post, for the phone's Practitioners
     list. feed.json stops at 30 days, which hid nearly all of them. Read only
@@ -209,6 +233,7 @@ def build(con) -> int:
     archive_files.write(docs, data)      # split: see that module for why
     _write_mobile_feed(docs, data)
     _write_mobile_prac(docs, data)
+    _write_mobile_watched(docs, data)
     _write_weekly(docs, con, data)
 
     if not (docs / "classics.json").exists():      # placeholder until backfill runs
@@ -969,6 +994,8 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <select id="topic" title="Topic" style="display:none"></select>
       <select id="psrc" title="Source" style="display:none"></select>
       <select id="asrc" title="Journal or source" style="display:none"></select>
+      <select id="fmonth" title="Month" style="display:none"></select>
+      <select id="fsort" title="Order" style="display:none"><option value="date">Newest first</option><option value="top">Top scored</option></select>
       <button id="pdfonly" class="navtoggle" title="Only papers with a PDF we can open" style="display:none">PDF only</button>
       <select id="jsel" title="Journal" style="display:none"></select>
       <select id="month" style="display:none"></select>
@@ -1426,16 +1453,48 @@ function renderRecent(){
 // lane this is NOT gated to the last 7 days or to core_fit -- it's the full
 // standing feed of your roster (same rule as emailer._keep: watchlist item kept
 // iff relevance_category !== 'off_topic', dropping name-match false positives).
+// Reads the whole archive, not data.json: data.json holds only the last 60
+// days, which hid nearly everything the roster ever published.
+let watchedPage=0;
 function renderWatched(){
-  const w=DATA.filter(x=>x.watchlist&&x.relevance_category&&x.relevance_category!=='off_topic'&&!isPrac(x));
+  if(!ARCHIVE_DATA){loadArchive(renderWatched);return;}
+  const q=$('q').value.toLowerCase().trim();
   const seen=new Set();
-  const rows=w.sort(byDate)
+  let rows=tagFilter(sleeveFilter(ARCHIVE_DATA))
+    .filter(x=>x.watchlist&&x.relevance_category&&x.relevance_category!=='off_topic'&&!isPrac(x))
+    .filter(x=>!q||(x.title+' '+x.authors+' '+x.source+' '+(x.watchlist_author||'')).toLowerCase().includes(q))
+    .slice().sort(byDate)
     .filter(x=>!seen.has(x.url)&&seen.add(x.url))
     // for a watched paper the score is a LABEL not a gate -- say "relevance N"
     .map(x=>({...x,_displayScore:x.score,_displayLabel:'relevance'}));
+  _fillMonths(rows);
+  rows=_monthSort(rows);
   const roster=new Set(rows.map(x=>x.watchlist_author).filter(Boolean));
   const note=roster.size?` from ${roster.size} watched author${roster.size===1?'':'s'}`:'';
-  $('view').innerHTML=`<div class="dateline">Watched authors · everything they published <span class="n">· ${rows.length} paper${rows.length===1?'':'s'}${note} — off-topic name-matches filtered out</span></div>`+(rows.length?grouped(rows):'<div class="empty">No watched-author papers yet — they appear here as your roster publishes.</div>');
+  const shownCount=Math.min(rows.length,(watchedPage+1)*ARCHIVE_PAGE_SIZE);
+  const remaining=rows.length-shownCount;
+  const more=remaining>0?`<button class="loadmore" id="watchmore">Show ${Math.min(ARCHIVE_PAGE_SIZE,remaining)} more <span class="n">(${remaining} left)</span></button>`:'';
+  $('view').innerHTML=`<div class="dateline">Watched authors · ${esc(_monthLabel())} <span class="n">· ${rows.length} paper${rows.length===1?'':'s'}${note} · ${$('fsort').value==='top'?'top scored':'newest first'} — off-topic name-matches filtered out</span>${tagNote()}</div>`+
+    (rows.length?rows.slice(0,shownCount).map(x=>entry(x)).join(''):'<div class="empty">No watched-author papers for this month.</div>')+more;
+  if(remaining>0)$('watchmore').onclick=()=>{watchedPage++;renderWatched();};
+}
+// Month filter and order, shared by Watched and Archive. The month is the
+// paper's own date, falling back to when it was first seen.
+const _monthOf=x=>String(x.date||x.seen||'').slice(0,7);
+function _fillMonths(rows){
+  const sel=$('fmonth'), keep=sel.value, n={};
+  rows.forEach(x=>{const m=_monthOf(x);if(m.length===7&&m[4]==='-')n[m]=(n[m]||0)+1;});
+  const ms=Object.keys(n).sort().reverse();
+  const fmt=m=>new Date(m+'-15T12:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'});
+  sel.innerHTML=`<option value="">All months (${rows.length})</option>`+ms.map(m=>`<option value="${m}">${fmt(m)} (${n[m]})</option>`).join('');
+  sel.value=n[keep]?keep:'';
+}
+function _monthLabel(){const s=$('fmonth');return s.value?s.options[s.selectedIndex].text.replace(/ [(].*/,''):'all months';}
+function _monthSort(rows){
+  const m=$('fmonth').value;
+  if(m)rows=rows.filter(x=>_monthOf(x)===m);
+  if($('fsort').value==='top')rows=rows.slice().sort((a,b)=>(b.score==null?-1:b.score)-(a.score==null?-1:a.score)||byDate(a,b));
+  return rows;
 }
 // Anchors -- a hand-curated shelf of foundational BOOKS for a systematic-macro
 // / CTA desk (the QRT macro role). Static, not from the digest feed: these are
@@ -4145,14 +4204,16 @@ function renderArchive(){
     .filter(x=>!PDF_ONLY||!!_pdfUrl(x))
     .filter(x=>!q||(x.title+' '+x.authors+' '+x.source+' '+(x.topic||'')).toLowerCase().includes(q))
     .slice().sort(byDate);
-  const label=t==='all'?'All topics':t;
+  _fillMonths(rows);
+  rows=_monthSort(rows);
+  const label=(t==='all'?'All topics':t)+($('fmonth').value?' · '+_monthLabel():'');
   // paginated -- rendering thousands of animated cards at once is what
   // actually made Archive itself feel slow, independent of fetch time
   const shownCount=Math.min(rows.length,(archivePage+1)*ARCHIVE_PAGE_SIZE);
   const shown=rows.slice(0,shownCount);
   const remaining=rows.length-shownCount;
   const more=remaining>0?`<button class="loadmore" id="archmore">Show ${Math.min(ARCHIVE_PAGE_SIZE,remaining)} more <span class="n">(${remaining} left)</span></button>`:'';
-  $('view').innerHTML=`<div class="dateline">Archive · ${esc(label)} <span class="n">· ${rows.length} papers · date-wise</span>${tagNote()}</div>`+
+  $('view').innerHTML=`<div class="dateline">Archive · ${esc(label)} <span class="n">· ${rows.length} papers · ${$('fsort').value==='top'?'top scored':'date-wise'}</span>${tagNote()}</div>`+
     (rows.length?shown.map(x=>entry(x)).join(''):'<div class="empty">No matches.</div>')+more;
   if(remaining>0)$('archmore').onclick=()=>{archivePage++;renderArchive();};
 }
@@ -4353,6 +4414,9 @@ function setView(v){
   const arch=(v==="archive"||v.slice(0,3)==='sl:');
   $('asrc').style.display=arch?'':'none';
   $('pdfonly').style.display=arch?'':'none';
+  $('fmonth').style.display=(arch||v==="watched")?'':'none';
+  $('fsort').style.display=(arch||v==="watched")?'':'none';
+  if(v==="watched")watchedPage=0;
   if(v==="archive"||v.slice(0,3)==='sl:')archivePage=0;
   if(v==="practitioners"||v.slice(0,3)==='sl:')pracPage=0;
   render();
@@ -4380,6 +4444,8 @@ $('cat').addEventListener('change',render);
 $('topic').addEventListener('change',()=>{archivePage=0;pracPage=0;render();});
 $('psrc').addEventListener('change',()=>{pracPage=0;render();});
 $('asrc').addEventListener('change',()=>{archivePage=0;render();});
+$('fmonth').addEventListener('change',()=>{archivePage=0;watchedPage=0;render();});
+$('fsort').addEventListener('change',()=>{archivePage=0;watchedPage=0;render();});
 $('pdfonly').addEventListener('click',()=>{
   PDF_ONLY=!PDF_ONLY;
   $('pdfonly').classList.toggle('on',PDF_ONLY);
