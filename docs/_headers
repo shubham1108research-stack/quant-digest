@@ -60,6 +60,12 @@
 /m/feed.json
   Cache-Control: no-cache, must-revalidate
 
+/m/watched.json
+  Cache-Control: no-cache, must-revalidate
+
+/added.json
+  Cache-Control: no-cache, must-revalidate
+
 /m/sw.js
   Cache-Control: no-cache, must-revalidate
 
