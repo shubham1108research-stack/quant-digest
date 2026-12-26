@@ -12,7 +12,7 @@ You are running unattended, on a schedule. Nobody is watching, so never stop to 
    3. If MODE is `council`: run the council on `request.question` exactly as `.claude/commands/council.md` says, steps 2 to 6, passing `mode: "council"` and REQUEST_ID to `save_council`.
    4. If MODE is `cvreview`: review the CV exactly as `.claude/commands/cv-review.md` says, with CV_TEXT `request.cv_text`, PERSPECTIVE `request.perspective`, TARGET_ROLE `request.target_role`, THREAD_ID and REQUEST_ID. Do not search the archive or outside for it, and never write or print the CV text.
       If MODE is `cvprep`: write the interview prep exactly as `.claude/commands/cv-prep.md` says, with the same inputs. Search topics and methods, never the person, and never write or print the CV text.
-   5. If MODE is `pdfqa`: answer `request.question` about the paper in `request.paper_text` (titled `request.paper_label`), as the `pdfqa` entry under **Single-answer requests** says. Never write the paper text to a file or print it.
+   5. If MODE is `pdfqa`: answer `request.question` about the saved PDF `request.pdf_id` (titled `request.pdf_name`), as the `pdfqa` entry under **Single-answer requests** says. Never write the paper text to a file or print it.
       Otherwise answer it yourself, in this session, as described under **Single-answer requests** below.
    6. If a step fails, still call `save_council` with `request_id`, `mode`, what you have, and a verdict that begins "INCOMPLETE:" and says what failed, so the request does not sit in the queue for ever.
 
@@ -49,7 +49,7 @@ The task, by MODE:
 - `litreview`: a literature review of the topic. A ranked list of the most relevant papers grouped by theme, one line each on why it matters (each paper linked as above). Then how the themes connect, where the papers disagree, the gaps the archive does not cover, and which [new] papers fill them.
 - `build`: a research note, in Markdown, for building what is described: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.
 - `explain`: explain the paper named in the request for a systematic macro / CTA desk. Use `get_paper` and `get_passages` on its uid: what it does, data and method, main results with numbers, how robust they are, and whether and how a macro desk could use it. Then the closest related papers in the archive.
-- `pdfqa`: the owner chose a PDF and asked about it; `request.paper_text` is its text, extracted in their browser (sections start with `## `; references and appendices may have been dropped from a long paper). Answer the question **from that text**:
+- `pdfqa`: the owner asked about a PDF saved in their library. Read its text with `read_my_pdf` (id `request.pdf_id`; pass `next_offset` back until it is null, so you have read it all). Sections start with `## `. Answer the question **from that text**:
   - lead with the direct answer, then the support: short verbatim quotes with the section each comes from;
   - numbers, settings and formulas exactly as the paper gives them; where the text does not say, write "the paper does not say" and, if useful, what you would assume, marked as yours;
   - if the question needs outside context (related work, whether a result holds up), add it after the answer under `## Related`, from the archive first (`search_papers`, `get_paper`), each paper labelled as above, and keep it apart from what the PDF itself says;

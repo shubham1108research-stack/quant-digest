@@ -594,6 +594,7 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
 .chip span{color:var(--faint);font-weight:500;margin-left:6px;font-variant-numeric:tabular-nums;}
 .pdfqa{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0 4px;font-family:var(--sans);font-size:12.5px;color:var(--muted);}
 .pdfqa b{color:var(--ink);}
+.pdfqa select{font:inherit;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);max-width:420px;}
 
 /* ---- responsive: the portal previously had NO width breakpoints, so on a
    phone the score rail, sub-bars and nav all competed for a 360px column ---- */
@@ -3413,37 +3414,52 @@ let COUNCIL_Q=null,COUNCIL_CANDS=null;
 let ASK_BG=null;
 const askBgHtml=()=>ASK_BG?`<div id="askbgstat" class="askbgstat ${ASK_BG.k}" role="status">${esc(ASK_BG.t)}</div>`:'<div id="askbgstat" hidden></div>';
 function setAskBg(k,t){ASK_BG=k?{k,t}:null;const n=$('askbgstat');if(n)n.outerHTML=askBgHtml();if(k&&k!=='busy')toast(t);}
-// ASK A PDF. Any paper, in the archive or not. pdf.js reads it HERE and only
-// its text is sent, with the question, to the private queue; the scheduled
-// Claude routine answers from that text (council-queue.md, mode pdfqa). The
-// text waits in private KV until the answer is written, is then deleted, and
-// expires after 14 days in any case. The file itself is never uploaded, and
-// nothing reaches the archive or the repo. The text stays in this browser so
-// follow-up questions in the same conversation need no second upload.
-const PDFQA_MAX=150000,PDFQA_KEEP=5;
-const PDFQA={};
-const _pdfqaKey=id=>'qd_pdfqa_'+id;
-function pdfQaDoc(){
-  if(!PDFQA[CHAT_ID]){try{const v=localStorage.getItem(_pdfqaKey(CHAT_ID));if(v)PDFQA[CHAT_ID]=JSON.parse(v);}catch(e){}}
-  return PDFQA[CHAT_ID]||null;
+// ASK A PDF. Any paper, in the archive or not, saved once in MY PDFS and asked
+// about as often as wanted. pdf.js reads the file HERE and only its text is
+// sent (functions/api/pdfs.js); the file is never uploaded. The text stays in
+// the private KV store until deleted here, never in the archive or the repo.
+// A question names the saved PDF; the scheduled Claude routine reads its text
+// (read_my_pdf) and answers (council-queue.md, mode pdfqa). The owner's own
+// Claude reaches the same library through the connector (my_pdfs).
+const PDFQA_MAX=400000;
+let MYPDFS=null,MYPDFS_LOADING=false,PDFQA_NOTE='';
+function loadMyPdfs(force){
+  if(MYPDFS_LOADING||(MYPDFS&&!force))return;
+  MYPDFS_LOADING=true;
+  fetch('/api/pdfs').then(r=>r.ok?r.json():Promise.reject(r.status))
+    .then(j=>{MYPDFS=j.pdfs||[];})
+    .catch(e=>{MYPDFS=MYPDFS||[];PDFQA_NOTE='Could not load your saved PDFs ('+e+').';})
+    .finally(()=>{MYPDFS_LOADING=false;if(VIEW==='ask'&&askMode()==='pdfqa')_rerenderAsk();});
 }
-function _pdfqaStore(d){
-  try{
-    const ks=[];
-    for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.indexOf('qd_pdfqa_')===0)ks.push(k);}
-    const at=k=>{try{return JSON.parse(localStorage.getItem(k)).at||0;}catch(e){return 0;}};
-    ks.sort((a,b)=>at(b)-at(a)).slice(PDFQA_KEEP-1).forEach(k=>localStorage.removeItem(k));
-    localStorage.setItem(_pdfqaKey(CHAT_ID),JSON.stringify(d));
-  }catch(e){}
+function _rerenderAsk(){const ta=$('askq'),v=ta?ta.value:'';renderAsk();const t2=$('askq');if(t2&&v)t2.value=v;}
+function pdfQaCur(){
+  const c=curChat();if(!c||!MYPDFS)return null;
+  return MYPDFS.find(d=>d.id===c.pdf)||null;
 }
 function pdfQaBar(){
-  const d=pdfQaDoc();
-  const info=d?'Loaded: <b>'+esc(d.name)+'</b> \u00b7 '+d.pages+' pages \u00b7 '+Math.round(d.text.length/1000)+'K characters'
-    +(d.cut?' (long: references and appendices dropped first)':'')+'. Ask as many questions about it as you like.'
-    :'Read in your browser: only the text is sent, never the file.';
-  return `<div class="pdfqa"><label class="outtog">${d?'Choose another PDF':'Choose a PDF'} <input type="file" id="pdfqafile" accept=".pdf,application/pdf"></label><span id="pdfqastat">${info}</span></div>`;
+  if(!MYPDFS){loadMyPdfs();return '<div class="pdfqa">Loading your saved PDFs\u2026</div>';}
+  const d=pdfQaCur();
+  const opts=MYPDFS.map(x=>`<option value="${esc(x.id)}" ${d&&d.id===x.id?'selected':''}>${esc(x.name)}${x.pages?' \u00b7 '+x.pages+' p':''}</option>`).join('');
+  const info=PDFQA_NOTE?esc(PDFQA_NOTE)
+    :d?'Asking about <b>'+esc(d.name)+'</b> \u00b7 '+Math.round(d.chars/1000)+'K characters, saved '+esc(String(d.at||'').slice(0,10))+'.'
+    :MYPDFS.length?'Pick a saved PDF, or add one.':'Add a PDF: it is read in your browser and saved as text, so you never upload it again.';
+  return `<div class="pdfqa">
+    ${MYPDFS.length?`<select id="pdfqasel"><option value="">My PDFs (${MYPDFS.length})\u2026</option>${opts}</select>`:''}
+    <label class="outtog">Add a PDF <input type="file" id="pdfqafile" accept=".pdf,application/pdf"></label>
+    ${d?'<button class="cdel" id="pdfqadel" title="Delete this PDF and its saved text">Delete</button>':''}
+    <span id="pdfqastat">${info}</span></div>`;
 }
 function wirePdfQa(){
+  const sel=$('pdfqasel');
+  if(sel)sel.onchange=()=>{const c=curChat();if(!c)return;c.pdf=sel.value||'';PDFQA_NOTE='';saveChats();_rerenderAsk();};
+  const del=$('pdfqadel');
+  if(del)del.onclick=()=>{
+    const d=pdfQaCur();if(!d||!confirm('Delete "'+d.name+'" and its saved text?'))return;
+    fetch('/api/pdfs?id='+encodeURIComponent(d.id),{method:'DELETE'}).then(r=>{
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const c=curChat();if(c)c.pdf='';saveChats();PDFQA_NOTE='Deleted.';loadMyPdfs(true);
+    }).catch(e=>{PDFQA_NOTE='Not deleted: '+String(e.message||e);_rerenderAsk();});
+  };
   const f=$('pdfqafile');if(!f)return;
   f.onchange=async()=>{
     const file=f.files&&f.files[0];if(!file)return;
@@ -3453,21 +3469,24 @@ function wirePdfQa(){
       const doc=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
       let ps=await parsePdfDoc(doc,(p,n)=>{if(st)st.textContent='Reading page '+p+' of '+n+'\u2026';});
       if(ps.length<3)throw new Error('almost no text in it \u2014 probably a scan without a text layer');
-      const all=ps.length;
       ps=_trimPassages(ps,PDFQA_MAX);
       const NL=String.fromCharCode(10);let text='',sec=null;
       ps.forEach(p=>{if(p.s!==sec){sec=p.s;if(sec)text+=NL+'## '+sec+NL;}text+=p.t+NL+NL;});
-      const d={name:file.name.replace(/[.]pdf$/i,'').slice(0,120),pages:doc.numPages,
-        text:text.slice(0,PDFQA_MAX),cut:ps.length<all,at:Date.now()};
-      PDFQA[CHAT_ID]=d;_pdfqaStore(d);
-      const ta=$('askq'),v=ta?ta.value:'';renderAsk();const t2=$('askq');if(t2&&v)t2.value=v;
-    }catch(e){if(st)st.textContent='Could not read it: '+String(e.message||e);}
+      if(st)st.textContent='Saving\u2026';
+      const r=await fetch('/api/pdfs',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({name:file.name.slice(0,160),pages:doc.numPages,text:text.slice(0,PDFQA_MAX)})});
+      const j=await r.json().catch(()=>({error:'HTTP '+r.status}));
+      if(!r.ok||!j.id)throw new Error(j.error||('HTTP '+r.status));
+      const c=curChat();if(c)c.pdf=j.id;saveChats();
+      MYPDFS=[j].concat((MYPDFS||[]).filter(x=>x.id!==j.id));
+      PDFQA_NOTE='';_rerenderAsk();
+    }catch(e){if(st)st.textContent='Could not save it: '+String(e.message||e);}
   };
 }
 function queuePdfQa(q,el){
-  const d=pdfQaDoc();
-  if(!d){setAskBg('err','Choose a PDF first.');return;}
-  queueAsk(q,el,'pdfqa',{paper_text:d.text,label:d.name});
+  const d=pdfQaCur();
+  if(!d){setAskBg('err','Pick a saved PDF, or add one, first.');return;}
+  queueAsk(q,el,'pdfqa',{doc_id:d.id});
 }
 function queueAsk(q,el,mode,extra){
   q=String(q||'').trim();

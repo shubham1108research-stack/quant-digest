@@ -3,7 +3,7 @@
 // Read-only over papers and scores. The writes only ADD to the private KV
 // store (functions/_lib/council.js): save_council a note, suggest_papers a
 // candidate for the owner to review, next_council_request a claim on a queued
-// question. None can change a paper, a score or state.db, or add a paper.
+// question. my_pdfs / read_my_pdf read the owner's saved PDFs (pdflib.js). None can change a paper, a score or state.db, or add a paper.
 //
 // Lets the owner's own Claude (claude.ai custom connector, or Claude Code)
 // search and read the archive with their plan, so Ask / Council / Build style
@@ -19,6 +19,7 @@
 import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
 import { abstractOf, loadArchive, passages, queued, record, related, search, summaries } from "./_lib/archive.js";
 import { addCandidates, claimNext, saveCouncil } from "./_lib/council.js";
+import { readPdf, searchPdfs } from "./_lib/pdflib.js";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -35,7 +36,9 @@ const INSTRUCTIONS = "Quant Digest is a curated archive of ~23,000 quantitative-
   + "save_council stores a finished /council run (question, each role's answer, the verdict) "
   + "privately so it shows on the site; call it once, at the end of a council. suggest_papers "
   + "proposes papers found OUTSIDE the archive for the owner to review; it never adds them. "
-  + "next_council_request hands an unattended routine the next question queued on the site.";
+  + "next_council_request hands an unattended routine the next question queued on the site. "
+  + "my_pdfs and read_my_pdf reach the PDFs the owner saved on the site (any paper, kept as text): "
+  + "when they ask about \"my PDF\" or a paper they uploaded, look there first.";
 
 const RO = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
@@ -139,10 +142,35 @@ const TOOLS = [
       + "tab and returns {request_id, question, thread_id, mode}, or {request: null} when the queue is "
       + "empty. A cvreview or cvprep request also carries cv_text, perspective (own or candidate) and target_role: "
       + "the CV is private, so never write it to a file, a log or a repository, and never look its "
-      + "author up. A pdfqa request carries paper_text and paper_label, a paper the owner chose: answer from "
-      + "that text, and never write it to a file, a log or a repository either. Answer it as its mode says (see /council-queue), then pass request_id and mode to save_council.",
+      + "author up. A pdfqa request carries pdf_id and pdf_name, a PDF in the owner's library: read it with "
+      + "read_my_pdf and answer from its text, never writing that text to a file, a log or a repository. Answer it as its mode says (see /council-queue), then pass request_id and mode to save_council.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "my_pdfs",
+    title: "The owner's saved PDFs",
+    description: "List the PDFs the owner saved on the site's Ask tab (My PDFs): papers they chose, kept as "
+      + "text, in the archive or not. With query, keyword-search their text and return the matching documents "
+      + "with passages around the hits. Read one in full with read_my_pdf. The text is private: never write "
+      + "it to a file, a log or a repository.",
+    inputSchema: { type: "object", properties: {
+      query: { type: "string", description: "Words that must all appear; omit to list every saved PDF." },
+    }, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "read_my_pdf",
+    title: "Read a saved PDF",
+    description: "The text of one saved PDF (id from my_pdfs or a pdfqa request), in parts: sections start "
+      + "with '## '. Pass next_offset back as offset until it is null. Answer from this text and quote it; "
+      + "never write it to a file, a log or a repository.",
+    inputSchema: { type: "object", properties: {
+      id: { type: "string" },
+      offset: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1000, maximum: 80000, description: "Characters per part; default 60000." },
+    }, required: ["id"], additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
 ];
 
@@ -167,6 +195,8 @@ async function callTool(name, a, env, origin) {
   if (name === "save_council") return saveCouncil(env, a);
   if (name === "suggest_papers") return addCandidates(env, a);
   if (name === "next_council_request") return claimNext(env);
+  if (name === "my_pdfs") return searchPdfs(env, a.query, 10);
+  if (name === "read_my_pdf") return readPdf(env, a.id, a.offset, a.limit);
   const D = await loadArchive(env, origin);
   if (name === "search_papers") {
     const q = String(a.query || "").trim().slice(0, 500);
