@@ -718,12 +718,20 @@
       '<a class="mrow" href="/?desktop=1" data-desktop="1"><span>Archive, map and the rest</span><em>full site ↗</em></a>' +
       '<div class="sec">Theme</div>' + segBar([['system', 'System'], ['light', 'Light'], ['dark', 'Dark']], themeNow(), 'th') +
       '<div class="sec">Account</div>' +
+      '<button class="mrow" data-act="refresh"><span>Refresh now</span><em>newest papers and app version</em></button>' +
       '<button class="mrow" data-act="signin"><span>Sign in again</span><em>if papers stop loading</em></button>' +
       '<a class="mrow" href="/?desktop=1" data-desktop="1"><span>Use the desktop site</span><em>remembered</em></a>' +
       '<div class="foot">' + (FEED.built ? 'Feed built ' + esc(String(FEED.built).replace('T', ' ').slice(0, 16)) + ' UTC · ' +
         fmtN(FEED.items.length) + ' papers from the last ' + (FEED.window_days || 30) + ' days · ' + fmtN(FEED.n_total) + ' in the archive.' : '') +
       '<br>Saved papers live on this phone and open offline.</div>';
   }
+  function forceRefresh() {
+    var b = document.getElementById('refreshBtn');
+    if (b) b.classList.add('spin');
+    toast('Refreshing…');
+    if (window.QDOutside && window.QDOutside.forceRefresh) window.QDOutside.forceRefresh(); else location.reload();
+  }
+  document.getElementById('refreshBtn').addEventListener('click', forceRefresh);
   function backRow() { return '<a class="mrow" href="#/more"><span style="font-size:15px;color:var(--accent)">‹ More</span></a>'; }
   function viewClassics() {
     var L = LAZY.classics;
@@ -1036,6 +1044,7 @@
       var a = el.getAttribute('data-act'), q = $('askq') ? $('askq').value : DRAFT;
       if (a === 'back') goBack();
       else if (a === 'signin') signIn();
+      else if (a === 'refresh') forceRefresh();
       else if (a === 'reload') loadFeed();
       else if (a === 'retry') { LAZY[el.getAttribute('data-lazy')] = null; renderTab(TAB); }
       else if (a === 'hidden') { SHOW_HIDDEN = !SHOW_HIDDEN; renderTab('today'); }

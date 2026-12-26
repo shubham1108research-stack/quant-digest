@@ -221,5 +221,27 @@
     return '';
   }
 
-  window.QDOutside = { search: search, terms: terms, addable: addable, titleKey: titleKey, withRecent: withRecent, normId: normId };
+  // FORCE REFRESH. Drops every cached copy of the pages (the phone's service
+  // worker cache and the worker itself) and reloads past the browser cache, so
+  // the newest deploy and the newest papers show. Saved papers, chats and
+  // settings live in localStorage and are not touched.
+  function forceRefresh() {
+    var jobs = [];
+    if (window.caches && caches.keys) jobs.push(caches.keys().then(function (ks) {
+      return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+    }));
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) jobs.push(
+      navigator.serviceWorker.getRegistrations().then(function (rs) {
+        return Promise.all(rs.map(function (r) { return r.unregister(); }));
+      }));
+    var go = function () {
+      var u = new URL(location.href);
+      u.searchParams.set('r', Date.now().toString(36));
+      location.replace(u.toString());
+    };
+    Promise.all(jobs).then(go, go);
+    setTimeout(go, 4000);     // never leave the button hanging
+  }
+
+  window.QDOutside = { search: search, terms: terms, addable: addable, titleKey: titleKey, withRecent: withRecent, normId: normId, forceRefresh: forceRefresh };
 }());

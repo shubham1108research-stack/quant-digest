@@ -425,6 +425,7 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
   color:var(--muted);background:none;border:1px solid var(--line);border-radius:20px;
   padding:5px 11px;cursor:pointer;transition:border-color .15s,color .15s,transform .15s;}
 .toggle:hover{border-color:var(--accent);color:var(--accent);}
+.toggles{display:flex;gap:6px;align-items:center;}
 .toggle:active{transform:scale(.94);}
 .doublerule{height:3px;border-top:1px solid var(--ink);border-bottom:1px solid var(--ink);margin:14px 0 0;}
 .navtabs{display:flex;gap:5px;padding:14px 0 6px;flex-wrap:wrap;overflow-x:visible;
@@ -1016,7 +1017,8 @@ footer{padding:0 18px 8px;margin-top:32px;}
         <div class="brand"><span class="the">The</span> Quant Research Digest</div>
         <div class="tagline">A private review of quantitative finance</div>
       </div>
-      <button class="toggle" id="toggle">Dark</button>
+      <span class="toggles"><button class="toggle" id="refresh" title="Reload with the newest papers and the newest version of the site">Refresh</button>
+      <button class="toggle" id="toggle">Dark</button></span>
     </div>
     <div class="doublerule"></div>
     <div class="navtabs" role="tablist" aria-label="Sections">
@@ -4557,6 +4559,8 @@ $('pdfonly').addEventListener('click',()=>{
 });
 $('jsel').addEventListener('change',render);
 const root=document.documentElement;
+$('refresh').onclick=()=>{$('refresh').textContent='Refreshing…';$('refresh').disabled=true;
+  if(window.QDOutside&&QDOutside.forceRefresh)QDOutside.forceRefresh();else location.reload();};
 $('toggle').onclick=()=>{
   const dark=!(root.getAttribute('data-theme')==='dark'||
     (!root.getAttribute('data-theme')&&matchMedia('(prefers-color-scheme:dark)').matches));
