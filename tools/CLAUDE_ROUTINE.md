@@ -64,7 +64,13 @@ You are scoring new papers for the Quant Digest archive in this repository.
    b. If a paper comes back with no abstract, leave it out of your file and count it in
       step 7. Never score from the title alone. Leaving a paper out holds nothing up: the
       others are imported and mailed, and it comes back in a later queue.
-   c. If the connector fails for the whole batch, stop and say so instead of going on.
+   c. The connector can be late: on 2026-12-26 it was refused when the session started and
+      worked half a minute later. If its tools are missing or a call fails, wait 60 seconds
+      (sleep 60), look the tools up again and retry, up to 10 times. If it still fails, push
+      the batches you did read, and stop. Say so in step 7. Nothing is lost: unread papers
+      stay in the queue for the next run. Never fall back to scoring from titles.
+   d. Open every paper even when most look off-topic, or to finish sooner. A score with no
+      read_code is refused, so scoring an unread paper is wasted work.
    Keep abstracts in memory only. Never write them to a file in the repository.
 
 5. Score in batches of 40. For each batch, write one line per paper in this format, where the

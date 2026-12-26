@@ -6,8 +6,8 @@ but its title (claude_queue.scorable is False), so its score is mostly noise.
 So is a score whose own summary says it came from the title only, whatever the
 archive holds (the whole batch of 2026-12-22 was like that).
 A scorer does not always say so: on 2026-12-25 it opened 52 of 148 papers and
-owned up in 4 summaries. data/unread_scores.json lists the papers it scored on
-the 24th and 25th without opening them, taken from the runs' own transcripts.
+owned up in 4 summaries. data/unread_scores.json lists the papers it scored
+from the 24th on without opening them, taken from the runs' own transcripts.
 Scores imported since then carry a read code and "scored_on", so the list never
 touches them.
 This removes the score fields from every such paper that is still live, so it
@@ -72,7 +72,7 @@ def run(con, dry_run: bool) -> collections.Counter:
             continue
         n["cleared"] += 1
         if listed:
-            n["cleared, was scored unread on Dec 24 or 25"] += 1
+            n["cleared, was scored unread from Dec 24 on"] += 1
         n["cleared, was scored by " + (m.get("scored_by") or "an older model")] += 1
         n["cleared, was " + str(m.get("relevance_category") or "?")] += 1
         if dry_run:
