@@ -785,6 +785,10 @@ def main():
                     help="skip the batched pre-pass and use the per-paper "
                          "ladder for everything (slow; for comparison)")
     ap.add_argument("--retry-failed", action="store_true")
+    ap.add_argument("--retry-since", default="",
+                    help="with --retry-failed, re-attempt only misses recorded "
+                         "on or after this date (YYYY-MM-DD), so one run's "
+                         "skipped papers can be climbed without redoing older ones")
     ap.add_argument("--with-ladder", action="store_true",
                     help="after the staged pass, climb the per-paper ladder "
                          "(Unpaywall, CORE) over what remains; measured yield "
@@ -817,8 +821,11 @@ def main():
     con.executescript(_SCHEMA)
 
     done = {}
-    for uid, st in con.execute("SELECT uid, status FROM pdfs"):
+    old_miss = set()
+    for uid, st, ts in con.execute("SELECT uid, status, ts FROM pdfs"):
         done[uid] = st
+        if args.retry_since and (ts or "")[:10] < args.retry_since:
+            old_miss.add(uid)
     # meta too: 217 classics carry a DOI added by a later repair pass while
     # keeping their title-hash uid. resolve() grew a doi= argument for exactly
     # them, and fulltext.py passes it -- this caller never did, so every one
@@ -838,6 +845,8 @@ def main():
         if st in TERMINAL:
             continue
         if st and not args.retry_failed:
+            continue
+        if st and uid in old_miss:
             continue
         try:
             m = json.loads(meta) or {}

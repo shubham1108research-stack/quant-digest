@@ -30,6 +30,14 @@ on:
         description: "Re-attempt papers that previously failed"
         type: boolean
         default: false
+      with_ladder:
+        description: "Also climb the slow per-paper ladder (Unpaywall, CORE) over what the batched pass misses"
+        type: boolean
+        default: false
+      retry_since:
+        description: "With retry_failed: only re-attempt misses recorded on or after this date (YYYY-MM-DD); blank = all"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -66,7 +74,9 @@ jobs:
         run: |
           python tools/fetch_pdfs.py --resolve-only \
             --limit "${{ github.event.inputs.limit }}" \
-            ${{ github.event.inputs.retry_failed == 'true' && '--retry-failed' || '' }}
+            ${{ github.event.inputs.retry_failed == 'true' && '--retry-failed' || '' }} \
+            ${{ github.event.inputs.with_ladder == 'true' && '--with-ladder' || '' }} \
+            ${{ github.event.inputs.retry_since != '' && format('--retry-since {0}', github.event.inputs.retry_since) || '' }}
 
       # always: a run killed at its timeout must still store what it resolved.
       # The lookups are the expensive part, and discarding them is how this
