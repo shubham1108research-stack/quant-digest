@@ -31,16 +31,30 @@ import collections
 import datetime
 import json
 import pathlib
+import re
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
+import config    # noqa: E402
 import scoring   # noqa: E402
 import store     # noqa: E402
 
 
 def log(m):
     print(m, flush=True)
+
+
+def _medical_ssrn(title, d):
+    """An SSRN paper on medicine or health economics (config.MEDICAL_TITLE)."""
+    src = (str(d.get("source") or "") + " " + str(d.get("sources") or "")).lower()
+    t = title or ""
+    if "ssrn" not in src or not re.search(config.MEDICAL_TITLE, t, re.I):
+        return False
+    rc = d.get("relevance_category")
+    if rc == "off_topic":
+        return True
+    return rc is None and not re.search(config.OFF_SCOPE_FINANCE, t.lower())
 
 
 def reason_for(title, d, horizon):
@@ -50,6 +64,8 @@ def reason_for(title, d, horizon):
     date = str(d.get("date") or "")
     if len(date) >= 4 and date[:4].isdigit() and date > horizon:
         return "future_date"
+    if _medical_ssrn(title, d):
+        return "medical_ssrn"
     # off_topic is trusted ONLY where the collection itself was broken or
     # indiscriminate. Sampling the flagged set found the classifier calling
     # real finance off_topic -- "A Theory of Housing Demand Shocks" (NBER),
@@ -108,6 +124,9 @@ def reason_for(title, d, horizon):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--only", default="",
+                    help="retire only papers caught by this one reason, e.g. "
+                         "medical_ssrn (the Claude score import runs it)")
     ap.add_argument("--restore", nargs="?", const="*", default=None,
                     help="clear the flag (optionally for one reason only)")
     args = ap.parse_args()
@@ -141,6 +160,8 @@ def main():
         if d.get("retired"):
             continue
         why = reason_for(title, d, horizon)
+        if args.only and why != args.only:
+            why = ""
         if not why:
             kept += 1
             continue

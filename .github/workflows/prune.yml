@@ -27,6 +27,10 @@ on:
         description: "Report what would be retired and write nothing"
         type: boolean
         default: true
+      only:
+        description: "Retire only by this one reason (e.g. medical_ssrn); blank = every rule"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -81,7 +85,8 @@ jobs:
 
       - name: Prune
         run: |
-          python tools/prune.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+          python tools/prune.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }} \
+            ${{ github.event.inputs.only != '' && format('--only {0}', github.event.inputs.only) || '' }}
 
       # Before the backfill, so a row whose abstract is taken off here is not
       # refilled with the same text (clean_abstracts marks it). Reversible with

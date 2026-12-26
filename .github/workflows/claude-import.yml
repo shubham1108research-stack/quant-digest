@@ -123,6 +123,13 @@ jobs:
         if: ${{ steps.valid.outputs.good != '' }}
         run: python tools/rescore.py --import-scores ${{ steps.valid.outputs.good }} | tee import.log
 
+      # A medical or health-economics SSRN paper the rater has just called
+      # off_topic is hidden before the redeploy, so it never shows on the site
+      # (config.MEDICAL_TITLE; the daily prune catches it too, a day later).
+      - name: Hide medical SSRN papers
+        if: ${{ steps.valid.outputs.good != '' }}
+        run: python tools/prune.py --only medical_ssrn
+
       - name: Store state.db
         if: ${{ steps.valid.outputs.good != '' }}
         env:
