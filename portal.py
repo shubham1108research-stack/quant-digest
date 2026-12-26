@@ -592,6 +592,8 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
   transition:border-color .15s,color .15s;}
 .chip:hover{border-color:var(--accent);color:var(--accent);}
 .chip span{color:var(--faint);font-weight:500;margin-left:6px;font-variant-numeric:tabular-nums;}
+.pdfqa{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:8px 0 4px;font-family:var(--sans);font-size:12.5px;color:var(--muted);}
+.pdfqa b{color:var(--ink);}
 
 /* ---- responsive: the portal previously had NO width breakpoints, so on a
    phone the score rail, sub-bars and nav all competed for a 360px column ---- */
@@ -3295,6 +3297,7 @@ async function doAsk(q,force){
 function askSubmit(){
   const el=$('askq');const q=el.value;
   if(askMode()==='litreview'){queueAsk(q,el);return;}
+  if(askMode()==='pdfqa'){queuePdfQa(q,el);return;}
   el.value='';doAsk(q);
 }
 // OPEN IN CLAUDE. The site cannot use a Claude plan -- only an API key, billed
@@ -3346,7 +3349,7 @@ function loadCouncilIdx(force){
       COUNCIL_POLL=setTimeout(()=>{if((VIEW==='ask'||VIEW==='cv')&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
   });
 }
-const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review',cvprep:'Interview prep'};
+const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review',cvprep:'Interview prep',pdfqa:'PDF question'};
 const isCvM=m=>m==='cvreview'||m==='cvprep';
 const bgTag=m=>BG_LABEL[m]||'Council';
 // Background answers are Markdown: /m/answer.js formats them with links (it
@@ -3410,12 +3413,68 @@ let COUNCIL_Q=null,COUNCIL_CANDS=null;
 let ASK_BG=null;
 const askBgHtml=()=>ASK_BG?`<div id="askbgstat" class="askbgstat ${ASK_BG.k}" role="status">${esc(ASK_BG.t)}</div>`:'<div id="askbgstat" hidden></div>';
 function setAskBg(k,t){ASK_BG=k?{k,t}:null;const n=$('askbgstat');if(n)n.outerHTML=askBgHtml();if(k&&k!=='busy')toast(t);}
-function queueAsk(q,el,mode){
+// ASK A PDF. Any paper, in the archive or not. pdf.js reads it HERE and only
+// its text is sent, with the question, to the private queue; the scheduled
+// Claude routine answers from that text (council-queue.md, mode pdfqa). The
+// text waits in private KV until the answer is written, is then deleted, and
+// expires after 14 days in any case. The file itself is never uploaded, and
+// nothing reaches the archive or the repo. The text stays in this browser so
+// follow-up questions in the same conversation need no second upload.
+const PDFQA_MAX=150000,PDFQA_KEEP=5;
+const PDFQA={};
+const _pdfqaKey=id=>'qd_pdfqa_'+id;
+function pdfQaDoc(){
+  if(!PDFQA[CHAT_ID]){try{const v=localStorage.getItem(_pdfqaKey(CHAT_ID));if(v)PDFQA[CHAT_ID]=JSON.parse(v);}catch(e){}}
+  return PDFQA[CHAT_ID]||null;
+}
+function _pdfqaStore(d){
+  try{
+    const ks=[];
+    for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k&&k.indexOf('qd_pdfqa_')===0)ks.push(k);}
+    const at=k=>{try{return JSON.parse(localStorage.getItem(k)).at||0;}catch(e){return 0;}};
+    ks.sort((a,b)=>at(b)-at(a)).slice(PDFQA_KEEP-1).forEach(k=>localStorage.removeItem(k));
+    localStorage.setItem(_pdfqaKey(CHAT_ID),JSON.stringify(d));
+  }catch(e){}
+}
+function pdfQaBar(){
+  const d=pdfQaDoc();
+  const info=d?'Loaded: <b>'+esc(d.name)+'</b> \u00b7 '+d.pages+' pages \u00b7 '+Math.round(d.text.length/1000)+'K characters'
+    +(d.cut?' (long: references and appendices dropped first)':'')+'. Ask as many questions about it as you like.'
+    :'Read in your browser: only the text is sent, never the file.';
+  return `<div class="pdfqa"><label class="outtog">${d?'Choose another PDF':'Choose a PDF'} <input type="file" id="pdfqafile" accept=".pdf,application/pdf"></label><span id="pdfqastat">${info}</span></div>`;
+}
+function wirePdfQa(){
+  const f=$('pdfqafile');if(!f)return;
+  f.onchange=async()=>{
+    const file=f.files&&f.files[0];if(!file)return;
+    const st=$('pdfqastat');
+    try{
+      const pdfjs=await loadPdfJs();
+      const doc=await pdfjs.getDocument({data:await file.arrayBuffer()}).promise;
+      let ps=await parsePdfDoc(doc,(p,n)=>{if(st)st.textContent='Reading page '+p+' of '+n+'\u2026';});
+      if(ps.length<3)throw new Error('almost no text in it \u2014 probably a scan without a text layer');
+      const all=ps.length;
+      ps=_trimPassages(ps,PDFQA_MAX);
+      const NL=String.fromCharCode(10);let text='',sec=null;
+      ps.forEach(p=>{if(p.s!==sec){sec=p.s;if(sec)text+=NL+'## '+sec+NL;}text+=p.t+NL+NL;});
+      const d={name:file.name.replace(/[.]pdf$/i,'').slice(0,120),pages:doc.numPages,
+        text:text.slice(0,PDFQA_MAX),cut:ps.length<all,at:Date.now()};
+      PDFQA[CHAT_ID]=d;_pdfqaStore(d);
+      const ta=$('askq'),v=ta?ta.value:'';renderAsk();const t2=$('askq');if(t2&&v)t2.value=v;
+    }catch(e){if(st)st.textContent='Could not read it: '+String(e.message||e);}
+  };
+}
+function queuePdfQa(q,el){
+  const d=pdfQaDoc();
+  if(!d){setAskBg('err','Choose a PDF first.');return;}
+  queueAsk(q,el,'pdfqa',{paper_text:d.text,label:d.name});
+}
+function queueAsk(q,el,mode,extra){
   q=String(q||'').trim();
   if(!q){setAskBg('err','Type a question first.');return;}
   mode=mode||askMode();
   setAskBg('busy','Sending it to the queue\u2026');
-  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:q,thread_id:CHAT_ID,mode:mode}),signal:AbortSignal.timeout?AbortSignal.timeout(20000):undefined})
+  fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(Object.assign({question:q,thread_id:CHAT_ID,mode:mode},extra||{})),signal:AbortSignal.timeout?AbortSignal.timeout(20000):undefined})
     .then(r=>r.text().then(t=>{let j;try{j=JSON.parse(t);}catch(e){j={error:(r.redirected?'signed out \u2014 reload the page to sign in again':t.slice(0,120))};}
       if(!r.ok||!j.id)throw new Error((j.error||('HTTP '+r.status))+(r.ok?'':' (HTTP '+r.status+')'));return j;}))
     .then(j=>{if(el)el.value='';setAskBg(j.started?'ok':'warn',j.started?'Started \u2014 Claude is working on it now. The answer appears here in a few minutes; you can close this page.'
@@ -4078,26 +4137,31 @@ function renderAsk(notice){
         title="A position, challenged on evidence and on implementation, then reconciled \u2014 four model calls, slower">Council</button>
       <button data-mode2="litreview" class="${askMode()==='litreview'?'on':''}"
         title="A ranked, themed reading list from the archive and outside it, with gaps \u2014 runs in the background on your Claude plan">Lit review</button>
-    </div>
+      <button data-mode2="pdfqa" class="${askMode()==='pdfqa'?'on':''}"
+        title="Choose any paper's PDF and ask Claude about it \u2014 read in your browser, answered in the background on your Claude plan">Ask a PDF</button>
+    </div>${askMode()==='pdfqa'?pdfQaBar():''}
     <div class="askbox"><textarea id="askq" rows="2" placeholder="${
       askMode()==='build'
         ? (turns.length?'Follow up \u2014 same build, or change one thing'
                        :'What are you building? \u2014 e.g. a multi-asset strategy using graph neural networks')
         : askMode()==='council'
         ? 'A question worth arguing about \u2014 e.g. does trend following still work post-2010?'
+        : askMode()==='pdfqa'
+        ? 'A question about the PDF \u2014 e.g. what lag does the signal use, and how are positions sized?'
         : askMode()==='litreview'
         ? 'A topic to review \u2014 e.g. carry across asset classes and its crash risk'
         : (turns.length?'Follow up \u2014 it remembers this conversation'
                        :'Ask anything about the archive \u2014 e.g. what does the evidence say about trend decay?')
     }"></textarea>
-      <button id="asksend" ${asking?'disabled':''}>${asking?'\u2026':(askMode()==='litreview'?'Run in background':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
-      ${askMode()==='litreview'?'':'<button id="askbg" class="askclaude" title="Claude answers it on your plan through the scheduled routine, with full archive access \u2014 no API cost, you can close the page; the answer appears here">Run in background</button>'}</div>
+      <button id="asksend" ${asking?'disabled':''}>${asking?'\u2026':askMode()==='pdfqa'?'Ask Claude':(askMode()==='litreview'?'Run in background':askMode()==='build'?'Build':askMode()==='council'?'Convene':'Ask')}</button>
+      ${askMode()==='litreview'||askMode()==='pdfqa'?'':'<button id="askbg" class="askclaude" title="Claude answers it on your plan through the scheduled routine, with full archive access \u2014 no API cost, you can close the page; the answer appears here">Run in background</button>'}</div>
     <div class="outtog asklinks">${askMode()==='council'?'Background runs five separate agents. ':''}Claude starts on it within about a minute and the answer appears here. Or, to watch it live: <a href="#" id="askclaude">open in Claude</a>${askMode()==='council'?' \u00b7 <a href="#" id="askcouncil">copy /council for Claude Code</a>':''}</div>${askBgHtml()}
-    ${askMode()==='litreview'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, Crossref, Semantic Scholar, arXiv)</label>`}`;
+    ${askMode()==='litreview'||askMode()==='pdfqa'?'':`<label class="outtog"><input type="checkbox" id="outtog" ${ASK_OUTSIDE?'checked':''}> Also search outside the archive (OpenAlex, Crossref, Semantic Scholar, arXiv)</label>`}`;
   const send=$('asksend');if(send)send.onclick=askSubmit;
   const oc=$('askclaude');if(oc)oc.onclick=e=>{e.preventDefault();const el=$('askq');openInClaude(el.value);};
   const occ=$('askcouncil');if(occ)occ.onclick=e=>{e.preventDefault();const el=$('askq');runCouncilInCode(el.value);};
   const oq=$('askbg');if(oq)oq.onclick=()=>{const el=$('askq');queueAsk(el.value,el);};
+  wirePdfQa();
   wireCouncilNotes();
   document.querySelectorAll('[data-mode2]').forEach(b=>b.onclick=()=>setAskMode(b.dataset.mode2));
   const ta=$('askq');

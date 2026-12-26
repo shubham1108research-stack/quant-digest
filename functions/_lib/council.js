@@ -20,10 +20,13 @@ const str = (v, n) => String(v == null ? "" : v).slice(0, n);
 // What a queued request asks for. council = five subagents (/council); the
 // rest are one agent answering from the archive (see council-queue.md).
 // cvreview = a senior quant researcher reviews a CV (.claude/commands/cv-review.md);
-// cvprep = interview prep from a CV: likely questions and sources (cv-prep.md).
-export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep"];
+// cvprep = interview prep from a CV: likely questions and sources (cv-prep.md);
+// pdfqa = a question about a paper's PDF the owner chose, answered from its text.
+export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep", "pdfqa"];
 export const CV_MODES = ["cvreview", "cvprep"];
 const isCv = (m) => CV_MODES.includes(m);
+// Modes that carry a private document (a CV or a paper's text) under DOC_KEY.
+const hasDoc = (m) => isCv(m) || m === "pdfqa";
 const modeOf = (m) => (MODES.includes(String(m || "")) ? String(m) : "council");
 
 export function cleanNote(a) {
@@ -86,7 +89,7 @@ export async function saveCouncil(env, a) {
 
 // A CV review is visible only to the person who sent the CV. Everything else
 // on the site is shared by everyone the Access policy lets in.
-export const maysee = (x, email) => !x || !isCv(x.mode) || !x.by
+export const maysee = (x, email) => !x || !hasDoc(x.mode) || !x.by
   || x.by === String(email || "").toLowerCase();
 
 export async function listNotes(env, thread) {
@@ -123,7 +126,7 @@ const writeList = (env, key, v) => env.SAVED_PAPERS.put(key, JSON.stringify(v));
 
 export async function enqueue(env, a) {
   const mode = modeOf(a.mode);
-  const cv = isCv(mode) ? cleanCv(a, mode) : null;
+  const cv = isCv(mode) ? cleanCv(a, mode) : mode === "pdfqa" ? cleanPaper(a) : null;
   const question = cv ? cv.question : str(a.question, 1000).trim();
   if (!question) throw new Error("question is required");
   const t = str(a.thread_id, 64).trim();
@@ -134,18 +137,19 @@ export async function enqueue(env, a) {
   const r = { id: "q" + Date.now().toString(36) + crypto.randomUUID().slice(0, 4), at: new Date().toISOString(),
     question, thread_id: /^[A-Za-z0-9_-]{1,64}$/.test(t) ? t : "", mode, status: "queued" };
   if (cv) {
-    r.perspective = cv.perspective; r.target_role = cv.target_role;
+    if (isCv(mode)) { r.perspective = cv.perspective; r.target_role = cv.target_role; }
+    else r.label = cv.label;
     // Whose review it is: the verified Cloudflare Access email
     // (api/_middleware.js). Only that person sees the review.
     r.by = str(a.by, 200).toLowerCase();
     // The CV text itself sits under its own key, never in the queue list
     // (which the site lists in full), and expires on its own.
-    await env.SAVED_PAPERS.put(CV_KEY(r.id), cv.text, { expirationTtl: CV_TTL_S });
+    await env.SAVED_PAPERS.put(DOC_KEY(r.id), cv.text, { expirationTtl: DOC_TTL_S });
   }
   q.push(r);
   // a request that falls off the end of the list takes its CV with it
   for (const old of q.slice(0, Math.max(0, q.length - 100))) {
-    if (isCv(old.mode)) await env.SAVED_PAPERS.delete(CV_KEY(old.id));
+    if (hasDoc(old.mode)) await env.SAVED_PAPERS.delete(DOC_KEY(old.id));
   }
   await writeList(env, QUEUE, q.slice(-100));
   return r;
@@ -156,10 +160,11 @@ export async function enqueue(env, a) {
 // for an uploaded paper) and sends only the text; the file is never uploaded.
 // The text is kept in this private KV store only until the routine has written
 // the review: finishRequest and dropRequest delete it, and it expires after
-// CV_TTL_S in any case. It is never written to the repo (which is public), to
+// DOC_TTL_S in any case. It is never written to the repo (which is public), to
 // R2 or to a log; nothing here prints it.
-const CV_KEY = (rid) => `cv:doc:${rid}`;
-const CV_TTL_S = 14 * 24 * 3600;
+// A paper's text (pdfqa) is kept the same way, under the same key.
+const DOC_KEY = (rid) => `cv:doc:${rid}`;
+const DOC_TTL_S = 14 * 24 * 3600;
 const CV_MIN = 200, CV_MAX = 40000;
 export const CV_PERSPECTIVES = ["own", "candidate"];
 
@@ -176,6 +181,21 @@ export function cleanCv(a, mode) {
   return { text, perspective, target_role, question };
 }
 
+// ---- a question about a PDF ---------------------------------------------------
+// Any paper, in the archive or not: the page reads the PDF with pdf.js and
+// sends its text with the question. Held like a CV (above) and deleted once
+// the answer is written; the question itself is what the queue lists.
+const PAPER_MIN = 500, PAPER_MAX = 160000;
+export function cleanPaper(a) {
+  const text = String(a.paper_text == null ? "" : a.paper_text).replace(/\u0000/g, "").trim();
+  if (text.length < PAPER_MIN) throw new Error("almost no text came out of that PDF; it may be a scan without a text layer");
+  if (text.length > PAPER_MAX) throw new Error(`the paper text is over ${PAPER_MAX / 1000} K characters`);
+  const q = str(a.question, 1000).trim();
+  if (!q) throw new Error("question is required");
+  const label = str(a.label, 120).replace(/\.pdf$/i, "").trim();
+  return { text, label, question: q };
+}
+
 export async function listQueue(env) { return readList(env, QUEUE); }
 
 export async function claimNext(env) {
@@ -185,13 +205,14 @@ export async function claimNext(env) {
     if (!(r.status === "queued"
       || (r.status === "running" && now - Date.parse(r.claimed_at || 0) > RECLAIM_MS))) continue;
     const out = { request_id: r.id, question: r.question, thread_id: r.thread_id, mode: modeOf(r.mode) };
-    if (isCv(out.mode)) {
-      const text = await env.SAVED_PAPERS.get(CV_KEY(r.id));
+    if (hasDoc(out.mode)) {
+      const text = await env.SAVED_PAPERS.get(DOC_KEY(r.id));
       if (!text) {          // expired before a run reached it: nothing to review
         r.status = "expired"; r.done_at = new Date(now).toISOString();
         continue;
       }
-      Object.assign(out, { cv_text: text, perspective: r.perspective || "own", target_role: r.target_role || "" });
+      if (out.mode === "pdfqa") Object.assign(out, { paper_text: text, paper_label: r.label || "" });
+      else Object.assign(out, { cv_text: text, perspective: r.perspective || "own", target_role: r.target_role || "" });
     }
     r.status = "running"; r.claimed_at = new Date(now).toISOString();
     await writeList(env, QUEUE, q);
@@ -207,7 +228,7 @@ async function finishRequest(env, rid, noteId) {
   if (!r) return;
   r.status = "done"; r.note_id = noteId; r.done_at = new Date().toISOString();
   await writeList(env, QUEUE, q);
-  if (isCv(r.mode)) await env.SAVED_PAPERS.delete(CV_KEY(rid));
+  if (hasDoc(r.mode)) await env.SAVED_PAPERS.delete(DOC_KEY(rid));
 }
 
 // ---- fire on press ----------------------------------------------------------
@@ -258,7 +279,7 @@ export async function fireRoutine(env, why) {
 export async function dropRequest(env, rid) {
   const q = await readList(env, QUEUE);
   await writeList(env, QUEUE, q.filter((x) => x.id !== rid));
-  if (/^q[a-z0-9-]{1,40}$/i.test(String(rid))) await env.SAVED_PAPERS.delete(CV_KEY(rid));
+  if (/^q[a-z0-9-]{1,40}$/i.test(String(rid))) await env.SAVED_PAPERS.delete(DOC_KEY(rid));
 }
 
 // ---- candidates from outside the archive ----------------------------------
