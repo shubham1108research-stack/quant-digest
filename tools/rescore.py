@@ -99,7 +99,7 @@ def import_scores(con, path) -> int:
     dm = re.search(r"\d{4}-\d{2}-\d{2}", pathlib.Path(path).name)
     file_day = dm.group(0) if dm else ""
     raw = pathlib.Path(path).read_text(encoding="utf-8")
-    arr = json.loads(raw)
+    arr = claude_queue.with_codes(pathlib.Path(path).name, json.loads(raw))
     uid_of = {int(o["i"]): o["uid"] for o in arr}
     code_of = {o["uid"]: o["read"] for o in arr if "read" in o}
     parsed = llm._parse(raw)

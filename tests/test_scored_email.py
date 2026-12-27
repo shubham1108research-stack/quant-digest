@@ -63,7 +63,8 @@ def test_the_whole_loop():
     assert claude_queue.validate([str(f)]) == 0
     # a proper rating the next day is accepted
     g = d / "q-2099-01-01-00.json"
-    g.write_text(json.dumps([record(0, "b", "Momentum survives costs.")]))
+    g.write_text(json.dumps([{**record(0, "b", "Momentum survives costs."),
+                              "read": claude_queue.read_code("b", ABSTRACT)}]))
     assert rescore.import_scores(con, g) == 1
 
     sent = []
@@ -108,6 +109,29 @@ def test_a_paper_that_was_not_opened_is_refused():
     # refused papers with an abstract are queued again; nothing holds up "a"
     assert {r[1] for r in claude_queue.pending(con)} == {"b", "c"}
     assert [m["uid"] for m in scored_email.unsent(con, dt.date.today())] == ["a"]
+
+
+def test_a_run_with_the_branchs_old_tools():
+    """claude-scores carries an old tools/, whose expand() knows no codes: it
+    leaves the code on the end of the uid, or the run gives none at all."""
+    d = pathlib.Path(tempfile.mkdtemp())
+    con = db(a={"abstract": ABSTRACT}, b={"abstract": ABSTRACT}, c={"abstract": ABSTRACT})
+    f = d / "q-2026-12-28-01.json"
+    f.write_text(json.dumps([
+        record(0, "a " + claude_queue.read_code("a", ABSTRACT), "Momentum pays after costs."),
+        record(1, "b", "Momentum survives costs."),               # as on 2026-12-27
+        record(2, "c 000000", "Momentum is dead.")]))
+    assert rescore.import_scores(con, f) == 1 and meta(con, "a")["rank_score"]
+    assert {r[1] for r in claude_queue.pending(con)} == {"b", "c"}
+    assert claude_queue.release(d, {"b", "c"}, "2026-12-30") == 2
+    assert [o["uid"] for o in json.loads(f.read_text())] == ["a"]
+
+
+def test_the_routine_runs_masters_tools():
+    text = (ROOT / "tools" / "CLAUDE_ROUTINE.md").read_text(encoding="utf-8")
+    prompt = text.split("## Routine prompt")[1].split("## Checking it")[0]
+    assert "worktree add --detach /tmp/qd-master origin/master" in prompt
+    assert "python tools/" not in prompt and prompt.count("/tmp/qd-master/tools/claude_queue.py") == 3
 
 
 def test_unread_summaries_are_recognised():

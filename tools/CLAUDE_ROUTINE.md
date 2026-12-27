@@ -46,15 +46,17 @@ You are scoring new papers for the Quant Digest archive in this repository.
    git fetch origin claude-queue claude-scores master
    Read queue/pending.json from origin/claude-queue (git show origin/claude-queue:queue/pending.json).
    Check out claude-scores: if origin/claude-scores exists, branch from it; otherwise create
-   it from origin/master.
+   it from origin/master. Its own tools/ is an old copy, so never run that one. Get master's:
+   git worktree add --detach /tmp/qd-master origin/master
+   Stay on claude-scores for everything else, and run the tools as written below.
 
 2. Drop every queue item whose uid already appears in any claude_scores/*.json on this branch
    (grep the uids). Take at most 400 of the rest, in queue order (newest first).
    If you cannot finish them all, still do steps 6 and 7 for the batches you did finish.
    If none are left, stop and report "nothing to score".
 
-3. Print the rubric with `python tools/claude_queue.py rubric` and follow it exactly. It is the
-   same prompt the API scorer used, and the 10,890 earlier Claude scores followed it too.
+3. Print the rubric with `python /tmp/qd-master/tools/claude_queue.py rubric` and follow it
+   exactly. It is the same prompt the API scorer used, and the 10,890 earlier Claude scores followed it too.
 
 4. Open every paper before you score it. The archive already holds nearly every abstract, and
    the shell has no network, so use the quant-digest connector:
@@ -94,8 +96,8 @@ You are scoring new papers for the Quant Digest archive in this repository.
        MM  Macro & Monetary                  OTH Other
      - summary: one sentence of at most 30 words, with no "|" in it.
    Save the lines to a temp file OUTSIDE the repo, then run:
-     python tools/claude_queue.py expand /tmp/b.txt claude_scores/q-<YYYY-MM-DD>-<NN>.json
-     python tools/claude_queue.py validate claude_scores/q-<YYYY-MM-DD>-<NN>.json
+     python /tmp/qd-master/tools/claude_queue.py expand /tmp/b.txt claude_scores/q-<YYYY-MM-DD>-<NN>.json
+     python /tmp/qd-master/tools/claude_queue.py validate claude_scores/q-<YYYY-MM-DD>-<NN>.json
    Fix and re-run until validate says OK.
 
 6. Commit only the claude_scores/q-*.json files ("Claude scores <date>: N papers") and run

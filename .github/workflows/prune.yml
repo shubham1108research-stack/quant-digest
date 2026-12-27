@@ -94,7 +94,9 @@ jobs:
       # Before pruning: a verdict given from a title alone retires nothing.
       - name: Clear title-only scores
         run: |
-          python tools/unscore_title_only.py ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
+          git fetch -q --depth=1 origin claude-scores
+          mkdir -p "$RUNNER_TEMP/s" && git archive FETCH_HEAD claude_scores | tar -x -C "$RUNNER_TEMP/s"
+          python tools/unscore_title_only.py --scores "$RUNNER_TEMP/s/claude_scores" ${{ github.event.inputs.dry_run == 'true' && '--dry-run' || '' }}
 
       - name: Prune
         run: |

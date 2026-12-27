@@ -82,6 +82,32 @@ def read_code(uid: str, abstract: str) -> str:
     return hashlib.sha256(f"{uid}\n{text}".encode()).hexdigest()[:6] if text else ""
 
 
+# From this day a q- file without read codes is one whose papers were never
+# opened: the run of 2026-12-27 scored 98 papers from titles and said so in none.
+CODES_FROM = "2026-12-27"
+
+
+def with_codes(name: str, recs: list) -> list:
+    """The records of one score file, each daily one with its "read" code.
+
+    The claude-scores branch keeps its own old copy of tools/. A run that uses
+    that copy leaves the code on the end of the uid ("doi:10.1/x 3fa9c1"), or
+    has none; without this the first case matched no paper at all, and the
+    second was taken for a file that needs no codes."""
+    day = re.fullmatch(r"q-(\d{4}-\d{2}-\d{2})-.*\.json", name)
+    out = []
+    for o in recs:
+        o = dict(o)
+        if "read" not in o:
+            m = re.fullmatch(r"(\S+) +([0-9a-f]{6})", str(o.get("uid") or "").strip())
+            if m:
+                o["uid"], o["read"] = m.groups()
+            elif day and day.group(1) >= CODES_FROM:
+                o["read"] = ""
+        out.append(o)
+    return out
+
+
 def pending(con) -> list:
     """The unscored, unretired papers, newest first, as (first_seen, uid, title,
     meta). The ONE definition of the queue: export() publishes it (without
@@ -152,7 +178,7 @@ def release(scores_dir: pathlib.Path, waiting: set, today: str) -> int:
         day = re.search(r"\d{4}-\d{2}-\d{2}", p.name)
         if not day or day.group(0) >= today:
             continue
-        recs = json.loads(p.read_text(encoding="utf-8"))
+        recs = with_codes(p.name, json.loads(p.read_text(encoding="utf-8")))
         keep = [o for o in recs if o.get("uid") not in waiting]
         if len(keep) == len(recs):
             continue

@@ -4,6 +4,7 @@ import json
 import pathlib
 import sqlite3
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
@@ -74,8 +75,20 @@ def test_scores_listed_as_unread_are_cleared_once():
         assert ("rank_score" in _meta(con, uid)) == (not cleared)
 
 
+def test_daily_files_without_codes_were_not_opened():
+    with tempfile.TemporaryDirectory() as t:
+        d = pathlib.Path(t)
+        for name, recs in (("q-2026-12-26-01.json", [{"uid": "old"}]),          # its own list
+                           ("q-2026-12-27-01.json", [{"uid": "a"}, {"uid": "b 3fa9c1"}]),
+                           ("q-2026-12-28-01.json", [{"uid": "c", "read": ""}, {"uid": "d", "read": "3fa9c1"}]),
+                           ("rescore-claude-2026-12-28.json", [{"uid": "e"}])):
+            (d / name).write_text(json.dumps(recs), encoding="utf-8")
+        assert unscore_title_only.unopened(d) == {"a", "c"}
+
+
 if __name__ == "__main__":
     test_dry_run_changes_nothing()
     test_real_run_clears_only_the_post()
     test_scores_listed_as_unread_are_cleared_once()
+    test_daily_files_without_codes_were_not_opened()
     print("ok")
