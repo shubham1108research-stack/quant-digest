@@ -1429,6 +1429,16 @@ except Exception:                                      # noqa: BLE001
 # drops 0 of 1,264 core_fit, 83 of 1,493 adjacent (mostly non-finance on
 # inspection: heart-disease classifiers, camera forensics), 279 of 667
 # off_topic. On that day's queue it removed 113 of 251 on titles alone.
+# Medicine and health economics from SSRN (tools/prune.py, reason
+# "medical_ssrn"). The FEN emails carry SSRN's health and medical eJournals as
+# well as finance, and the owner chose on 2026-12-26 to keep neither. Matched on
+# the TITLE, because these papers carry no subject label; a scored paper goes
+# only if the rater also called it off_topic, which keeps "Informed Trading
+# during the COVID-19 Pandemic" and "Catastrophic Health Risk and Retirement
+# Portfolio Choice". An unscored one goes if its title has no finance term at
+# all, so it never reaches the scoring queue or the site.
+MEDICAL_TITLE = r"\b(health|medic|clinic|patient|hospital|disease|cancer|covid|vaccin|nurs|surg|cardi|diabet|mental|depress|psychiatr|drug|pharma|therap|epidemi|mortality|obes|pregnan|maternal|infect|dental|tumou?r|oncolog|physician|care\b|caregiv|dementia|alzheim|stroke|hiv|malaria|tobacco|smok|alcohol|opioid|nutrition|biomark|genom|neuro)"
+
 OFF_SCOPE_SOURCES = ("SSRN", "EconStor", "topic-sweep", "topic:", "semantic-scholar", "openalex")
 OFF_SCOPE_DOI_PREFIXES = ("10.5281/",)          # Zenodo
 # Finance, economics AND quant-methods vocabulary. A paper needs one hit in the

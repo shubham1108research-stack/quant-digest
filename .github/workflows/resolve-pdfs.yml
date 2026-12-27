@@ -20,6 +20,12 @@ name: Resolve PDFs
 # which is the same thing scraping 53 personal sites would have chased.
 
 on:
+  # Daily, a slice at a time: every paper never tried, then up to 3,000 misses
+  # last tried over 30 days ago, oldest first, through the full ladder
+  # (Unpaywall, CORE). Short runs, so the shared state-db lock is held for
+  # minutes rather than the hours one pass over the whole backlog took.
+  schedule:
+    - cron: "10 2 * * *"     # 02:10 UTC, ahead of the 04:30 digest
   workflow_dispatch:
     inputs:
       limit:
@@ -30,6 +36,14 @@ on:
         description: "Re-attempt papers that previously failed"
         type: boolean
         default: false
+      with_ladder:
+        description: "Also climb the slow per-paper ladder (Unpaywall, CORE) over what the batched pass misses"
+        type: boolean
+        default: false
+      retry_since:
+        description: "With retry_failed: only re-attempt misses recorded on or after this date (YYYY-MM-DD); blank = all"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -64,9 +78,16 @@ jobs:
           CONTACT_EMAIL: shubham1108research-stack@users.noreply.github.com
           CORE_API_KEY: ${{ secrets.CORE_API_KEY }}
         run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            python tools/fetch_pdfs.py --resolve-only --with-ladder \
+              --retry-older-than 30 --limit 3000
+            exit 0
+          fi
           python tools/fetch_pdfs.py --resolve-only \
             --limit "${{ github.event.inputs.limit }}" \
-            ${{ github.event.inputs.retry_failed == 'true' && '--retry-failed' || '' }}
+            ${{ github.event.inputs.retry_failed == 'true' && '--retry-failed' || '' }} \
+            ${{ github.event.inputs.with_ladder == 'true' && '--with-ladder' || '' }} \
+            ${{ github.event.inputs.retry_since != '' && format('--retry-since {0}', github.event.inputs.retry_since) || '' }}
 
       # always: a run killed at its timeout must still store what it resolved.
       # The lookups are the expensive part, and discarding them is how this
