@@ -12,7 +12,8 @@ You are running unattended, on a schedule. Nobody is watching, so never stop to 
    3. If MODE is `council`: run the council on `request.question` exactly as `.claude/commands/council.md` says, steps 2 to 6, passing `mode: "council"` and REQUEST_ID to `save_council`.
    4. If MODE is `cvreview`: review the CV exactly as `.claude/commands/cv-review.md` says, with CV_TEXT `request.cv_text`, PERSPECTIVE `request.perspective`, TARGET_ROLE `request.target_role`, THREAD_ID and REQUEST_ID. Do not search the archive or outside for it, and never write or print the CV text.
       If MODE is `cvprep`: write the interview prep exactly as `.claude/commands/cv-prep.md` says, with the same inputs. Search topics and methods, never the person, and never write or print the CV text.
-   5. Otherwise answer it yourself, in this session, as described under **Single-answer requests** below.
+   5. If MODE is `pdfqa`: answer `request.question` about the saved PDF `request.pdf_id` (titled `request.pdf_name`), as the `pdfqa` entry under **Single-answer requests** says. Never write the paper text to a file or print it.
+      Otherwise answer it yourself, in this session, as described under **Single-answer requests** below.
    6. If a step fails, still call `save_council` with `request_id`, `mode`, what you have, and a verdict that begins "INCOMPLETE:" and says what failed, so the request does not sit in the queue for ever.
 
 3. **Finish.** Print one line per request handled: its mode, the question, whether it was saved, and the number of papers cited and suggested (for a `cvreview` or `cvprep`, the mode, whether it was saved and the score if any; nothing from the CV). Do not write anything to the repository: it is public.
@@ -21,7 +22,7 @@ You are running unattended, on a schedule. Nobody is watching, so never stop to 
 
 Work from the archive with the Quant Digest connector. Search several phrasings (search_papers is keyword search: use the field's own vocabulary and synonyms), widen with `related_papers` from the best hits, and read passages (`get_passages`) from the papers you lean on most. Where the archive does not cover something, say so rather than filling in from memory.
 
-**Always search outside the archive as well** (except for `explain` and `implement`, which are about one paper):
+**Always search outside the archive as well** (except for `explain`, `implement` and `pdfqa`, which are about one paper):
 - the alphaXiv and Scite tools, if this session has them (names contain `alphaXiv` or `Scite`);
 - and in every case the free APIs, with WebFetch or curl:
   - OpenAlex: `https://api.openalex.org/works?search=<terms>&filter=primary_topic.field.id:fields/20&per_page=10` (economics, econometrics and finance);
@@ -48,6 +49,12 @@ The task, by MODE:
 - `litreview`: a literature review of the topic. A ranked list of the most relevant papers grouped by theme, one line each on why it matters (each paper linked as above). Then how the themes connect, where the papers disagree, the gaps the archive does not cover, and which [new] papers fill them.
 - `build`: a research note, in Markdown, for building what is described: objective; the papers it rests on; data plan; method and architecture; pseudocode; validation plan; traps and failure modes; open questions.
 - `explain`: explain the paper named in the request for a systematic macro / CTA desk. Use `get_paper` and `get_passages` on its uid: what it does, data and method, main results with numbers, how robust they are, and whether and how a macro desk could use it. Then the closest related papers in the archive.
+- `pdfqa`: the owner asked about a PDF saved in their library. Read its text with `read_my_pdf` (id `request.pdf_id`; pass `next_offset` back until it is null, so you have read it all). Sections start with `## `. Answer the question **from that text**:
+  - lead with the direct answer, then the support: short verbatim quotes with the section each comes from;
+  - numbers, settings and formulas exactly as the paper gives them; where the text does not say, write "the paper does not say" and, if useful, what you would assume, marked as yours;
+  - if the question needs outside context (related work, whether a result holds up), add it after the answer under `## Related`, from the archive first (`search_papers`, `get_paper`), each paper labelled as above, and keep it apart from what the PDF itself says;
+  - the conversation may hold earlier questions about the same paper (same THREAD_ID); answer this one, and do not repeat earlier answers;
+  - never write the paper text to a file, a log or the repository, and do not quote more of it than the answer needs.
 - `implement`: turn the ONE paper named in the request into a specification someone could code from. Read it deeply with `get_paper` and `get_passages` (method, data, results and appendix sections), and do NOT mix in other papers' settings: a lag or a parameter attributed to the wrong paper is the worst error here. If the archive has no full text for it (`has_fulltext` false), say so at the top and mark every setting you could not confirm. Sections:
   1. **What it does**, in three sentences.
   2. **Data**: universe, instruments, sample period, frequency, sources, filters.

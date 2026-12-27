@@ -124,7 +124,8 @@ jobs:
         run: python tools/rescore.py --import-scores ${{ steps.valid.outputs.good }} | tee import.log
 
       # The scores say which of these papers are not finance at all. Without
-      # this they stayed on the site until the next digest run.
+      # this they stayed on the site until the next digest run. All rules, the
+      # medical_ssrn one included.
       - name: Hide papers rated off-topic
         if: ${{ steps.valid.outputs.good != '' }}
         continue-on-error: true
