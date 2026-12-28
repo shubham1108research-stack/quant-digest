@@ -1087,7 +1087,7 @@ footer{font-family:var(--sans);font-size:11px;line-height:1.6;color:var(--faint)
 /* Below this the detail pane is dropped, so the row has to carry the summary
    again -- otherwise it is in the DOM and shown by nothing. */
 @media (max-width:940px){
-  #app{grid-template-columns:224px minmax(0,1fr);}
+  #app,#app.wide{grid-template-columns:224px minmax(0,1fr);}
   #detail{display:none;}
   .entry .summary{display:block;}
   .entry .title{-webkit-line-clamp:3;}
@@ -1097,7 +1097,9 @@ footer{font-family:var(--sans);font-size:11px;line-height:1.6;color:var(--faint)
      narrow window with NO navigation at all -- no menu, no fallback, every tab
      unreachable, and nothing on screen to say they existed. A three-pane
      layout has to collapse to fewer panes, not to fewer features. */
-  #app{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);}
+  /* #app.wide too: its two-column rule outranks a bare #app, and the home
+     page, Ask and Strategy ideas are wide, so on a phone they kept a 244px rail */
+  #app,#app.wide{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);}
   #rail{display:flex;border-right:0;border-bottom:1px solid var(--line);
     max-height:46vh;overflow-y:auto;}
   .mast{padding:12px 14px 0;}
