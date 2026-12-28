@@ -15,7 +15,7 @@ const KEY = (id) => `council:n:${id}`;
 import { listPdfs } from "./pdflib.js";
 
 const MAX_INDEX = 1000;         // newest notes listed; older ones stay readable by id
-                                // (the strategy scout alone adds eight a day)
+                                // (the strategy scout alone adds four a day)
 const MAX_FIELD = 40000;        // one role's answer, or the verdict (an implementation spec runs long)
 const MAX_TOTAL = 160000;       // the whole note
 

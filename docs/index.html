@@ -3215,7 +3215,7 @@ function renderCv(){
   $('cvsend').onclick=cvSubmit;
   wireCouncilNotes();
 }
-// STRATEGY IDEAS. A cloud routine runs /strategy-scout every 3 hours: five
+// STRATEGY IDEAS. A cloud routine runs /strategy-scout every 6 hours: five
 // implementable strategies from the archive and outside it, saved as notes in
 // mode "ideas". "Find 5 ideas now" queues one more run, optionally focused.
 function renderIdeas(){
@@ -3226,7 +3226,7 @@ function renderIdeas(){
     <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
   const cards=notes.map(councilCard).join('').replace('<details class="cnote"','<details class="cnote" open');
   const ta=$('ideafocus'),keep=ta?ta.value:'';
-  $('view').innerHTML=`<div class="dateline">Strategy ideas <span class="n">· every 3 hours Claude searches the archive and beyond for five implementable strategies, macro and CTA first, never repeating earlier ones · ${notes.length} runs so far · on your Claude plan</span></div>
+  $('view').innerHTML=`<div class="dateline">Strategy ideas <span class="n">· every 6 hours Claude searches the archive and beyond for five implementable strategies, macro and CTA first, never repeating earlier ones · ${notes.length} runs so far · on your Claude plan</span></div>
     <div class="askbox" style="margin-top:12px"><textarea id="ideafocus" rows="2" placeholder="Optional focus for an extra run now (e.g. FX carry timing, commodity curve signals, volatility risk premium); leave empty for any theme">${esc(keep)}</textarea>
       <button id="ideasend">Find 5 ideas now</button></div>
     <div class="councils">${wq}${cards||(wq?'':'<div class="cwhy">No ideas yet: the first scheduled run will put five here.</div>')}</div>`;
@@ -4450,7 +4450,7 @@ const TILES=[
   ]],
   ['Ask and review',[
     ['ask','Ask','Question the archive; answers cite the papers.','M4 5h16v11H9l-5 4z M8 9h8 M8 12h5'],
-    ['ideas','Strategy ideas','Five implementable strategies every 3 hours, from the archive and beyond.','M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z'],
+    ['ideas','Strategy ideas','Five implementable strategies every 6 hours, from the archive and beyond.','M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z'],
     ['cv','CV review','Read a CV against the archive.','M7 3h7l4 4v14H7z M14 3v4h4 M10 12h5 M10 16h5'],
   ]],
   ['Your shelf',[
