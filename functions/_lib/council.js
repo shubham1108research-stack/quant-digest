@@ -14,7 +14,8 @@ const IDX = "council:index";
 const KEY = (id) => `council:n:${id}`;
 import { listPdfs } from "./pdflib.js";
 
-const MAX_INDEX = 300;          // newest notes listed; older ones stay readable by id
+const MAX_INDEX = 1000;         // newest notes listed; older ones stay readable by id
+                                // (the strategy scout alone adds four a day)
 const MAX_FIELD = 40000;        // one role's answer, or the verdict (an implementation spec runs long)
 const MAX_TOTAL = 160000;       // the whole note
 
@@ -23,8 +24,9 @@ const str = (v, n) => String(v == null ? "" : v).slice(0, n);
 // rest are one agent answering from the archive (see council-queue.md).
 // cvreview = a senior quant researcher reviews a CV (.claude/commands/cv-review.md);
 // cvprep = interview prep from a CV: likely questions and sources (cv-prep.md);
-// pdfqa = a question about a PDF in the owner's library (pdflib.js), answered from its text.
-export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep", "pdfqa"];
+// pdfqa = a question about a PDF in the owner's library (pdflib.js), answered from its text;
+// ideas = five implementable strategy ideas (.claude/commands/strategy-scout.md).
+export const MODES = ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep", "pdfqa", "ideas"];
 export const CV_MODES = ["cvreview", "cvprep"];
 const isCv = (m) => CV_MODES.includes(m);
 // A CV review and a PDF question show only to the person who sent them.
@@ -80,11 +82,17 @@ export async function saveCouncil(env, a) {
   const entry = { id, at, question: note.question.slice(0, 200), thread_id: note.thread_id, mode: note.mode };
   if (note.score != null) entry.score = note.score;
   if (note.by) entry.by = note.by;
+  // the idea names, so the next scout run can avoid repeating them (recentIdeas)
+  if (note.mode === "ideas") {
+    entry.titles = (note.verdict.match(/^## .+$/gm) || []).map((h) => h.slice(3).trim().slice(0, 120))
+      .filter((h) => !/^(summary|papers|overview|at a glance)\b/i.test(h)).slice(0, 8);
+  }
   idx.unshift(entry);
   await env.SAVED_PAPERS.put(IDX, JSON.stringify(idx.slice(0, MAX_INDEX)));
   const rid = str(a && a.request_id, 40);
   if (rid) await finishRequest(env, rid, id);
   return { saved: true, id, at, note: isCv(note.mode) ? "Saved. It shows on the site's CV review tab."
+    : note.mode === "ideas" ? "Saved. It shows on the site's Strategy ideas tab."
     : "Saved. It shows in the site's Council tab" +
     (note.thread_id ? " under that conversation." : ", under Saved councils.") };
 }
@@ -97,6 +105,13 @@ export const maysee = (x, email) => !x || !isPrivate(x.mode) || !x.by
 export async function listNotes(env, thread) {
   const idx = await readIndex(env);
   return thread ? idx.filter((x) => x.thread_id === thread) : idx;
+}
+
+// What earlier scout runs proposed: [{at, question, titles}], newest first.
+export async function recentIdeas(env, n) {
+  const k = Math.max(1, Math.min(200, parseInt(n, 10) || 60));
+  return { runs: (await readIndex(env)).filter((x) => x.mode === "ideas").slice(0, k)
+    .map((x) => ({ at: x.at, question: x.question, titles: x.titles || [] })) };
 }
 
 export async function getNote(env, id) {

@@ -1162,6 +1162,7 @@ footer{padding:0 18px 8px;margin-top:32px;}
       <button id="t-classics">Classics</button>
       <button id="t-anchors">Anchors</button>
       <button id="t-ask" hidden>Ask</button>
+      <button id="t-ideas" hidden>Strategy ideas</button>
       <button id="t-cv" hidden>CV review</button>
       <button id="t-saved" hidden>Saved</button>
       <button id="t-added" hidden>Added to archive</button>
@@ -1230,7 +1231,7 @@ let PERIOD='latest';
 try{PERIOD=localStorage.getItem('qd_period')||'latest';}catch(e){}
 let PIDX=null,pidxLoading=null;
 const PCACHE={},ROWS={};
-const NO_PERIOD=['classics','anchors','map','pmap','pdf','ask','cv'];
+const NO_PERIOD=['classics','anchors','map','pmap','pdf','ask','cv','ideas'];
 const _isMonth=k=>/^[0-9]{4}-[0-9]{2}$/.test(k);
 function _periodName(k){
   if(_isMonth(k))return new Date(k+'-15T12:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'});
@@ -3330,7 +3331,7 @@ function runCouncilInCode(q){
   toast('Copied /council \u2014 paste it into a Claude Code session on the quant-digest repo. The verdict appears here when it finishes.');
 }
 let COUNCIL_SIG='',COUNCIL_POLL=0,COUNCIL_STALE=false;
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(VIEW==='ask'||VIEW==='cv')&&COUNCIL_STALE)loadCouncilIdx(true);});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&(VIEW==='ask'||VIEW==='cv'||VIEW==='ideas')&&COUNCIL_STALE)loadCouncilIdx(true);});
 let COUNCIL_IDX=null;const COUNCIL_FULL={};
 function loadCouncilIdx(force){
   if(COUNCIL_IDX&&!force&&!COUNCIL_STALE)return;
@@ -3343,14 +3344,15 @@ function loadCouncilIdx(force){
     const changed=sig!==COUNCIL_SIG;COUNCIL_SIG=sig;
     if(VIEW==='ask'&&changed){const ta=$('askq'),v=ta?ta.value:'';renderAsk();const t2=$('askq');if(t2&&v)t2.value=v;}
     if(VIEW==='cv'&&changed){cvKeep();renderCv();}
+    if(VIEW==='ideas'&&changed)renderIdeas();
     // while something runs in the background, look again every minute so
     // queued -> running -> done shows without a reload
     clearTimeout(COUNCIL_POLL);
     if(q.some(r=>r.status==='queued'||r.status==='running'))
-      COUNCIL_POLL=setTimeout(()=>{if((VIEW==='ask'||VIEW==='cv')&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
+      COUNCIL_POLL=setTimeout(()=>{if((VIEW==='ask'||VIEW==='cv'||VIEW==='ideas')&&!document.hidden)loadCouncilIdx(true);else COUNCIL_STALE=true;},60000);
   });
 }
-const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review',cvprep:'Interview prep',pdfqa:'PDF question'};
+const BG_LABEL={council:'Council',analyse:'Analysis',litreview:'Lit review',build:'Build note',explain:'Explain',implement:'Implement',cvreview:'CV review',cvprep:'Interview prep',pdfqa:'PDF question',ideas:'Strategy ideas'};
 const isCvM=m=>m==='cvreview'||m==='cvprep';
 const bgTag=m=>BG_LABEL[m]||'Council';
 // Background answers are Markdown: /m/answer.js formats them with links (it
@@ -3374,10 +3376,11 @@ function savedCouncilsBlock(){
   loadCouncilIdx();
   const cands=candidatesBlock();
   // CV reviews have their own tab (renderCv), so they are left out here
-  const ix=COUNCIL_IDX.filter(n=>!isCvM(n.mode));
+  // strategy ideas have their own tab too (renderIdeas)
+  const ix=COUNCIL_IDX.filter(n=>!isCvM(n.mode)&&n.mode!=='ideas');
   const mine=ix.filter(n=>n.thread_id===CHAT_ID);
   const rest=ix.filter(n=>n.thread_id!==CHAT_ID);
-  const waiting=(COUNCIL_Q||[]).filter(r=>!isCvM(r.mode)&&(r.status==='queued'||r.status==='running'));
+  const waiting=(COUNCIL_Q||[]).filter(r=>!isCvM(r.mode)&&r.mode!=='ideas'&&(r.status==='queued'||r.status==='running'));
   const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> <span class="ctag">${esc(bgTag(r.mode))}</span> ${esc(r.question)}
     <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}${r.thread_id==='phone'?' \u00b7 from the phone':''}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
   const nokey=waiting.length&&ROUTINE_KEYS&&!ROUTINE_KEYS.length
@@ -3615,6 +3618,34 @@ function renderCv(){
   };
   $('cvsend').onclick=cvSubmit;
   wireCouncilNotes();
+}
+// STRATEGY IDEAS. A cloud routine runs /strategy-scout every 6 hours: five
+// implementable strategies from the archive and outside it, saved as notes in
+// mode "ideas". "Find 5 ideas now" queues one more run, optionally focused.
+function renderIdeas(){
+  loadCouncilIdx();
+  const notes=(COUNCIL_IDX||[]).filter(n=>n.mode==='ideas');
+  const waiting=(COUNCIL_Q||[]).filter(r=>r.mode==='ideas'&&(r.status==='queued'||r.status==='running'));
+  const wq=waiting.map(r=>`<div class="cqueued"><span class="ctag">${r.status==='running'?'running now':'queued'}</span> ${esc(r.question)}
+    <span class="cdate">${esc(String(r.at||'').slice(0,16).replace('T',' '))}</span> <button class="cdel" data-cdrop="${esc(r.id)}">remove</button></div>`).join('');
+  const cards=notes.map(councilCard).join('').replace('<details class="cnote"','<details class="cnote" open');
+  const ta=$('ideafocus'),keep=ta?ta.value:'';
+  $('view').innerHTML=`<div class="dateline">Strategy ideas <span class="n">\u00b7 every 6 hours Claude searches the archive and beyond for five implementable strategies, macro and CTA first, never repeating earlier ones \u00b7 ${notes.length} runs so far \u00b7 on your Claude plan</span></div>
+    <div class="askbox" style="margin-top:12px"><textarea id="ideafocus" rows="2" placeholder="Optional focus for an extra run now (e.g. FX carry timing, commodity curve signals, volatility risk premium); leave empty for any theme">${esc(keep)}</textarea>
+      <button id="ideasend">Find 5 ideas now</button></div>
+    <div class="councils">${wq}${cards||(wq?'':'<div class="cwhy">No ideas yet: the first scheduled run will put five here.</div>')}</div>`;
+  $('ideasend').onclick=()=>{
+    const f=String($('ideafocus').value||'').trim();
+    const b=$('ideasend');b.disabled=true;b.textContent='Sending\u2026';
+    fetch('/api/council',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({question:f?('Strategy ideas: '+f).slice(0,300):'Strategy ideas',mode:'ideas',thread_id:'ideas'})})
+      .then(r=>r.json().then(j=>{if(!r.ok||!j.id)throw new Error(j.error||('HTTP '+r.status));return j;}))
+      .then(j=>{$('ideafocus').value='';toast(j.started?'Started: five ideas will appear here in about 15 minutes.':'Queued: the next routine run picks it up.');loadCouncilIdx(true);})
+      .catch(e=>{toast('Not sent: '+String(e.message||e).slice(0,160));b.disabled=false;b.textContent='Find 5 ideas now';});
+  };
+  wireCouncilNotes();
+  const first=document.querySelector('.cnote[open]');
+  if(first&&first.ontoggle&&!COUNCIL_FULL[first.dataset.cid])first.ontoggle();
 }
 function cvSubmit(){
   cvKeep();
@@ -4823,6 +4854,7 @@ const TILES=[
   ]],
   ['Ask and review',[
     ['ask','Ask','Question the archive; answers cite the papers.','M4 5h16v11H9l-5 4z M8 9h8 M8 12h5'],
+    ['ideas','Strategy ideas','Five implementable strategies every 6 hours, from the archive and beyond.','M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z'],
     ['cv','CV review','Read a CV against the archive.','M7 3h7l4 4v14H7z M14 3v4h4 M10 12h5 M10 16h5'],
   ]],
   ['Your shelf',[
@@ -4881,7 +4913,7 @@ $('view').addEventListener('click',e=>{
 });
 const VIEW_NAME={recent:'Recent',foryou:'For You',watched:'Watched authors',nber:'NBER',monthly:'Monthly picks',
   weekly:'Weekly digest',practitioners:'Practitioners',archive:'Archive',map:'Map',pmap:'Paper map',pdf:'PDF',
-  classics:'Classics',anchors:'Anchors',ask:'Ask',cv:'CV review',saved:'Saved',added:'Added to archive'};
+  classics:'Classics',anchors:'Anchors',ask:'Ask',ideas:'Strategy ideas',cv:'CV review',saved:'Saved',added:'Added to archive'};
 const GROUP_NAME={papers:'Papers',ask:'Ask',shelf:'Shelf',saved:'Saved'};
 function renderCrumbs(){
   const c=$('crumbs');
@@ -4898,6 +4930,7 @@ function render(){renderCrumbs();if(VIEW==='home'){renderHome();return;}
   if(VIEW==="pmap"){renderPaperMap();return;}
   if(VIEW==="pdf"){renderPdf();return;}
   if(VIEW==="cv"){renderCv();return;}
+  if(VIEW==="ideas"){renderIdeas();return;}
   VIEW==="weekly"?renderWeekly():VIEW==="monthly"?renderMonthly():VIEW==="ask"?renderAsk():VIEW==="foryou"?renderForYou():VIEW==="watched"?renderWatched():VIEW==="anchors"?renderAnchors():VIEW==="nber"?renderNBER():VIEW==="recent"?renderRecent():VIEW==="practitioners"?renderPractitioners():VIEW==="archive"?renderArchive():VIEW==="saved"?renderSaved():VIEW==="added"?renderAdded():renderClassics();}
 // Eleven flat tabs gave every destination the same weight and scrolled half of
 // them off screen. They group by INTENT: read what's new, question the corpus,
@@ -4905,7 +4938,7 @@ function render(){renderCrumbs();if(VIEW==='home'){renderHome();return;}
 // groups of one -- they are modes, not lists, so they get no sub-row.
 const GROUPS={
   papers:['recent','foryou','watched','nber','monthly','weekly','practitioners','archive','map','pmap','pdf'],
-  ask:['ask','cv'],
+  ask:['ask','ideas','cv'],
   shelf:['classics','anchors'],
   saved:['saved','added'],
 };
@@ -4968,7 +5001,7 @@ function setView(v,fromHistory){
   // unlike the other facets this one is not view-specific: sleeves are a
   // property of the paper, so it applies anywhere papers are listed. On a
   // pinned tab the sleeve is already decided, so the rail only shows which.
-  $('app').classList.toggle('wide',v==='map'||v==='ask'||v==='pmap'||v==='pdf');
+  $('app').classList.toggle('wide',v==='map'||v==='ask'||v==='pmap'||v==='pdf'||v==='ideas');
   $('tagbar').hidden=!(SLEEVE_VIEWS.indexOf(v)>=0||v.slice(0,3)==='sl:');
   if(!$('tagbar').hidden)renderTagbar();
   $('psrc').style.display=v==="practitioners"?'':'none';
@@ -4985,6 +5018,7 @@ Object.keys(GROUPS).forEach(g=>{$('g-'+g).onclick=()=>setGroup(g);});
 $('t-recent').onclick=()=>setView('recent');
 $('t-ask').onclick=()=>setView('ask');
 $('t-cv').onclick=()=>setView('cv');
+$('t-ideas').onclick=()=>setView('ideas');
 $('t-foryou').onclick=()=>setView('foryou');
 $('t-watched').onclick=()=>setView('watched');
 $('t-nber').onclick=()=>setView('nber');
