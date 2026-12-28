@@ -12,7 +12,8 @@ You are running unattended, on a schedule. Nobody is watching, so never stop to 
    3. If MODE is `council`: run the council on `request.question` exactly as `.claude/commands/council.md` says, steps 2 to 6, passing `mode: "council"` and REQUEST_ID to `save_council`.
    4. If MODE is `cvreview`: review the CV exactly as `.claude/commands/cv-review.md` says, with CV_TEXT `request.cv_text`, PERSPECTIVE `request.perspective`, TARGET_ROLE `request.target_role`, THREAD_ID and REQUEST_ID. Do not search the archive or outside for it, and never write or print the CV text.
       If MODE is `cvprep`: write the interview prep exactly as `.claude/commands/cv-prep.md` says, with the same inputs. Search topics and methods, never the person, and never write or print the CV text.
-   5. If MODE is `pdfqa`: answer `request.question` about the saved PDF `request.pdf_id` (titled `request.pdf_name`), as the `pdfqa` entry under **Single-answer requests** says. Never write the paper text to a file or print it.
+   5. If MODE is `ideas`: run the strategy scout exactly as `.claude/commands/strategy-scout.md` says, with FOCUS `request.question` (empty if it is just "Strategy ideas"), passing REQUEST_ID to `save_council`.
+      If MODE is `pdfqa`: answer `request.question` about the saved PDF `request.pdf_id` (titled `request.pdf_name`), as the `pdfqa` entry under **Single-answer requests** says. Never write the paper text to a file or print it.
       Otherwise answer it yourself, in this session, as described under **Single-answer requests** below.
    6. If a step fails, still call `save_council` with `request_id`, `mode`, what you have, and a verdict that begins "INCOMPLETE:" and says what failed, so the request does not sit in the queue for ever.
 

@@ -18,7 +18,7 @@
 // related_papers uses the vectors already stored in vec.bin.
 import { checkBearer, jsonResponse, originOf } from "./_lib/oauth.js";
 import { abstractOf, loadArchive, passages, queued, record, related, search, summaries } from "./_lib/archive.js";
-import { addCandidates, claimNext, saveCouncil } from "./_lib/council.js";
+import { addCandidates, claimNext, recentIdeas, saveCouncil } from "./_lib/council.js";
 import { readPdf, searchPdfs } from "./_lib/pdflib.js";
 
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -104,7 +104,7 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {
       question: { type: "string", description: "The question the council answered." },
       thread_id: { type: "string", description: "The site tab id, if /council was given [thread:ID]." },
-      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep", "pdfqa"],
+      mode: { type: "string", enum: ["council", "analyse", "litreview", "build", "explain", "implement", "cvreview", "cvprep", "pdfqa", "ideas"],
         description: "From next_council_request; council when omitted. Only council needs specialists." },
       score: { type: "integer", minimum: 0, maximum: 100,
         description: "cvreview only: the overall score out of 100 from the review." },
@@ -146,6 +146,16 @@ const TOOLS = [
       + "read_my_pdf and answer from its text, never writing that text to a file, a log or a repository. Answer it as its mode says (see /council-queue), then pass request_id and mode to save_council.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "recent_ideas",
+    title: "Strategy ideas already proposed",
+    description: "For the strategy scout (/strategy-scout): the idea names earlier runs saved "
+      + "(mode ideas), newest first, so a new run proposes something different.",
+    inputSchema: { type: "object", properties: {
+      runs: { type: "integer", minimum: 1, maximum: 200, description: "How many past runs; default 60." },
+    }, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: "my_pdfs",
@@ -195,6 +205,7 @@ async function callTool(name, a, env, origin) {
   if (name === "save_council") return saveCouncil(env, a);
   if (name === "suggest_papers") return addCandidates(env, a);
   if (name === "next_council_request") return claimNext(env);
+  if (name === "recent_ideas") return recentIdeas(env, a.runs);
   if (name === "my_pdfs") return searchPdfs(env, a.query, 10);
   if (name === "read_my_pdf") return readPdf(env, a.id, a.offset, a.limit);
   const D = await loadArchive(env, origin);
