@@ -231,3 +231,6 @@ details.card summary::-webkit-details-marker{display:none}
   .seg,.picker,.sbox{justify-content:center}
 }
 .picker.period select{font-weight:600;color:var(--accent)}
+
+.filebtn{cursor:pointer;position:relative}
+.filebtn input{display:none}
