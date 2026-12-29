@@ -25,6 +25,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 import time
 
 import requests
@@ -162,7 +163,13 @@ def main():
         d = it["date"] if len(it["date"]) == 10 else f"{it['date'][:4]}-01-01"
         con.execute("UPDATE items SET first_seen=? WHERE uid=?", (d, it["uid"]))
     con.commit()
-    rescore.import_scores(con, a.scores)      # the rubric's own parser and maths
+    # Only the rows just added. A paper that reached the archive by another route
+    # may still be unscored, and rating it here would change an existing row.
+    mine = {it["uid"] for it in fresh}
+    with tempfile.TemporaryDirectory() as tmp:
+        part = pathlib.Path(tmp) / pathlib.Path(a.scores).name
+        part.write_text(json.dumps([r for r in recs if r["uid"] in mine]), encoding="utf-8")
+        rescore.import_scores(con, part)      # the rubric's own parser and maths
 
     after = con.execute("SELECT count(*) FROM items").fetchone()[0]
     assert after - before == len(fresh), (before, after, len(fresh))
