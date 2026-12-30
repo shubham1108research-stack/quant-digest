@@ -2,7 +2,8 @@ name: Import Older Papers
 
 # Adds older papers that Claude has already rated and the owner has approved
 # (tools/import_history.py). The list in data/ holds DOIs, ratings and
-# summaries; abstracts are fetched from Crossref here and never committed.
+# summaries; abstracts are fetched from Crossref, OpenAlex or Semantic Scholar
+# here and never committed.
 # Backs up state.db first, only adds rows, then redeploys. No LLM calls; the
 # redeploy embeds the new papers (OpenAI, cents).
 
@@ -71,6 +72,8 @@ jobs:
         env:
           FILE: ${{ inputs.file }}
           DRY: ${{ inputs.dry_run }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
         run: |
           if [ "$DRY" = "true" ]; then python tools/import_history.py "$FILE" --dry-run
           else python tools/import_history.py "$FILE"; fi
