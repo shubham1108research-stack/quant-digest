@@ -85,7 +85,7 @@ export async function saveCouncil(env, a) {
   // the idea names, so the next scout run can avoid repeating them (recentIdeas)
   if (note.mode === "ideas") {
     entry.titles = (note.verdict.match(/^## .+$/gm) || []).map((h) => h.slice(3).trim().slice(0, 120))
-      .filter((h) => !/^(summary|papers|overview|at a glance)\b/i.test(h)).slice(0, 8);
+      .filter((h) => !/^(summary|papers|overview|rejected|at a glance)\b/i.test(h)).slice(0, 8);
   }
   idx.unshift(entry);
   await env.SAVED_PAPERS.put(IDX, JSON.stringify(idx.slice(0, MAX_INDEX)));

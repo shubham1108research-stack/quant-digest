@@ -777,9 +777,12 @@
       return '<div class="card"><div class="q">' + (/^https?:/i.test(x.url) ? '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.title) + '</a>' : esc(x.title)) + '</div>' +
         (x.year ? '<div class="m">' + esc(x.year) + '</div>' : '') + '<div class="acts2">' + addBtn(x.uid) + '</div></div>';
     }).join('') : '';
-    return fmt(n.verdict) + sp + news +
-      '<div class="acts2 dls"><span class="m" style="flex:1 0 100%">' + (n.cited_uids || []).length + ' papers cited' + (window.QDAnswer ? ' · save a copy:' : '') + '</span>' +
-      (window.QDAnswer ? dl('pdf', 'PDF') + dl('md', '.md') + dl('html', 'HTML') : '') + '<span style="flex:1"></span>' +
+    // strategy ideas: laid out as cards, with the files offered at the top
+    var ideas = n.mode === 'ideas' && window.QDAnswer && window.QDAnswer.note;
+    var files = window.QDAnswer ? dl('html', 'HTML') + dl('md', '.md') + dl('pdf', 'PDF') : '';
+    return (ideas ? '<div class="acts2 dls">' + files + '</div><div class="qdans">' + window.QDAnswer.note(n) + '</div>' : fmt(n.verdict)) + sp + news +
+      '<div class="acts2 dls"><span class="m" style="flex:1 0 100%">' + (n.cited_uids || []).length + ' papers cited' + (files && !ideas ? ' · save a copy:' : '') + '</span>' +
+      (ideas ? '' : files) + '<span style="flex:1"></span>' +
       '<button class="btn small danger" data-cdel="' + esc(n.id) + '">Delete</button></div>';
   }
 
