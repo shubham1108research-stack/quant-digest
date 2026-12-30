@@ -164,7 +164,11 @@ def reason_for(title, d, horizon):
     # Practitioner posts (section 4) come from chosen sources and often have only
     # a title and a link, which is still worth listing. On 2026-12-17 this rule
     # hid all 837 articles imported from the owner's approved lists.
-    if str(d.get("section")) != "4" and not (
+    # A paper whose title-only score was cleared (unscore_title_only) lost its
+    # summary with it, so it has no text only because we removed it. It stays
+    # listed, unscored: on the 2026-12-26 archive this rule would have hidden 281
+    # of them, "Global Momentum Strategies" and "The Log Contract" included.
+    if str(d.get("section")) != "4" and not d.get("unscored_title_only") and not (
             (d.get("abstract") or "").strip() or (d.get("summary") or "").strip()):
         return "no_text"
     return ""
