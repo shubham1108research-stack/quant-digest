@@ -7,7 +7,11 @@ rubric before they were added. This tool brings in the ones the owner approved.
 
 The input (data/history_scores_*.json) holds DOIs, ratings and Claude's own
 one-line summaries. It holds NO abstracts: this repository is public. Each
-record, abstract included, is fetched from Crossref here, by DOI.
+record, abstract included, is fetched here by DOI: Crossref first, then OpenAlex
+and Semantic Scholar for the papers Crossref holds no abstract for. A record may
+name an "abstract_doi": the published version, or the paper itself when
+Crossref's abstract is known to be wrong. The abstract is then read from
+OpenAlex or Semantic Scholar only, never from Crossref.
 
   python tools/import_history.py data/history_scores_X.json --dry-run
   python tools/import_history.py data/history_scores_X.json
@@ -36,7 +40,9 @@ os.chdir(ROOT)
 
 import config        # noqa: E402
 import count_gap     # noqa: E402
+import fill_abstracts  # noqa: E402
 import import_gap    # noqa: E402
+import oa            # noqa: E402
 import prune         # noqa: E402
 import rescore       # noqa: E402
 import scoring       # noqa: E402
@@ -56,6 +62,17 @@ def log(m):
 
 def fetch(dois):
     """{doi: Crossref work}, one request a second as Crossref asks."""
+    out = _fetch(dois)
+    # A batch now and then comes back short (5 of 1,203 on 29 Dec 2026, all there
+    # the next day), so ask once more for whatever is missing.
+    missing = [d for d in dois if d not in out]
+    if missing:
+        log(f"[hist] asking Crossref again for {len(missing)}")
+        out.update(_fetch(missing))
+    return out
+
+
+def _fetch(dois):
     out = {}
     for i in range(0, len(dois), BATCH):
         chunk = dois[i:i + BATCH]
@@ -75,6 +92,46 @@ def fetch(dois):
             sys.exit("[hist] stopping, nothing saved: Crossref did not answer. Run it again.")
         time.sleep(1.1)
     return out
+
+
+def _post(chunk):
+    """One Semantic Scholar batch, retried: it answers 429 often."""
+    h = dict(sources.UA)
+    if os.environ.get("S2_API_KEY"):
+        h["x-api-key"] = os.environ["S2_API_KEY"]
+    for attempt in range(8):
+        try:
+            r = requests.post("https://api.semanticscholar.org/graph/v1/paper/batch",
+                              params={"fields": "abstract"}, headers=h, timeout=60,
+                              json={"ids": ["DOI:" + d for d in chunk]})
+            if r.ok:
+                return r.json()
+            if r.status_code in (400, 404):        # none of these DOIs is known there
+                return []
+        except (requests.RequestException, ValueError) as e:
+            log(f"[hist] s2: {type(e).__name__}")
+        time.sleep(10 + 5 * attempt)
+    log("[hist] s2 gave up on a batch")
+    return []
+
+
+def other_abstracts(want):
+    """{doi: abstract} for {doi: [DOIs to ask about, best first]}."""
+    asked = list(dict.fromkeys(d for ds in want.values() for d in ds))
+    fill_abstracts.MAILTO, fill_abstracts.UA = None, sources.UA   # no contact address
+    got = fill_abstracts.from_openalex(asked) if asked else {}
+    n = len(got)
+    left = list(dict.fromkeys(d for ds in want.values() if not any(x in got for x in ds) for d in ds))
+    for i in range(0, len(left), 100):
+        chunk = left[i:i + 100]
+        for d, x in zip(chunk, _post(chunk)):
+            a = ((x or {}).get("abstract") or "").strip()
+            if len(a.split()) >= MIN_WORDS:
+                got[d] = a
+        time.sleep(1.1)
+    log(f"[hist] abstracts from elsewhere: {len(want)} wanted, OpenAlex {n}, Semantic Scholar {len(got) - n}")
+    return {d: next(sources._clean(got[x]) for x in ds if x in got)
+            for d, ds in want.items() if any(x in got for x in ds)}
 
 
 def paper_date(w):
@@ -123,7 +180,16 @@ def main():
     con = store.connect()
     before = con.execute("SELECT count(*) FROM items").fetchone()[0]
     uids, titles = count_gap.held(con)
+    alt = {r["uid"][4:]: r["abstract_doi"].lower() for r in recs if r.get("abstract_doi")}
     works = fetch([d for d in dois if "doi:" + d not in uids])
+    built = {d: build(w) for d, w in works.items()}
+    want = {d: list(dict.fromkeys([alt.get(d, d), d])) for d, it in built.items()
+            if d in alt or len(it["abstract"].split()) < MIN_WORDS}
+    if want:
+        oa.preflight(log)
+        found = other_abstracts(want)
+        for d in want:
+            built[d]["abstract"] = found.get(d, "")
     skip, items = collections.Counter(), []
     for d in dois:
         if "doi:" + d in uids:
@@ -132,7 +198,10 @@ def main():
         if d not in works:
             skip["not at Crossref"] += 1
             continue
-        it = build(works[d])
+        if "doi:" + alt.get(d, d) in uids:
+            skip["published version already held"] += 1
+            continue
+        it = built[d]
         t = store.norm_title(it["title"])
         if not t or t in titles:
             skip["title already held" if t else "no title"] += 1
@@ -154,7 +223,8 @@ def main():
     if a.dry_run:
         log("[hist] dry run: nothing saved")
         return
-    if len(fresh) < 0.9 * (len(recs) - skip["already held"] - skip["title already held"]):
+    held = sum(n for why, n in skip.items() if why.endswith("already held"))
+    if len(fresh) < 0.9 * (len(recs) - held):
         sys.exit("[hist] STOP: too many papers could not be read. Nothing will be stored.")
 
     was = import_gap.fingerprint(con)
