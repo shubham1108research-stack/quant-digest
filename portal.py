@@ -538,7 +538,7 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
 .subtabs button:hover:not(.on){color:var(--accent);background:var(--line2);}
 .subtabs button.on{color:var(--accent);background:var(--panel);
   border-left-color:var(--accent);font-weight:600;}
-.subtabs button[hidden]{display:none;}
+.subtabs button[hidden],.subtabs button:empty{display:none;}
 
 /* ---- home page, period picker, breadcrumb ---- */
 .periodrow{display:flex;flex-direction:column;gap:5px;padding:12px 0 2px;}
@@ -616,8 +616,6 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
   .navtools{gap:6px;}
   .navtools select,.searchwrap input{max-width:100%;}
   h1,.brand{font-size:22px;}
-.askbox{flex-direction:column;align-items:stretch;}
-  .askbox button{width:100%;padding:11px;}
   .src{grid-template-columns:22px 1fr;}
 }
 
@@ -740,6 +738,11 @@ header.scrolled{border-color:var(--line);box-shadow:0 6px 18px -12px rgba(0,0,0,
   color:var(--panel);cursor:pointer;transition:opacity .15s;}
 .askbox button:hover:not(:disabled){opacity:.82;}
 .askbox button:disabled{opacity:.45;cursor:default;}
+/* after the base rules above: equal specificity, so the later rule wins */
+@media(max-width:640px){
+  .askbox{flex-direction:column;align-items:stretch;}
+  .askbox button{width:100%;padding:11px;}
+}
 .askex{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 4px;}
 .exq{font-family:var(--sans);font-size:12px;color:var(--muted);background:var(--panel);
   border:1px solid var(--line);border-radius:20px;padding:7px 13px;cursor:pointer;text-align:left;
@@ -5086,7 +5089,7 @@ Promise.all([
   DATA=d;DATA_READY=true;
   MAXSEEN=d.reduce((m,x)=>(x.seen||'')>m?(x.seen||''):m,"");
   if(MAXSEEN){
-    const days=Math.round((Date.now()-new Date(MAXSEEN))/864e5);
+    const days=Math.floor((Date.now()-new Date(MAXSEEN))/864e5);
     const ago=days<=0?'today':days===1?'yesterday':days+' days ago';
     const dot=days<=2?'var(--strong)':days<=5?'var(--medium)':'var(--low)';
     $('freshness').innerHTML=`<span style="color:${dot}">\u25cf</span> Data as of ${esc(MAXSEEN)} (${ago})`;
