@@ -680,14 +680,30 @@ def _oa_item(w: dict, source: str, section: int) -> dict:
 
 
 def _openalex_works(sid: str, label: str, log) -> list[dict]:
+    # The source id alone selects on nothing: `locations` holds every place a
+    # work is available, and SSRN carries preprints for journals in every field
+    # (medicine, materials, engineering). On 2026-12-23 that put a Rickettsia
+    # paper into the digest as "SSRN". So the field is filtered too, here and
+    # again on what comes back.
     since = _cutoff().date().isoformat()
     r = _openalex_get("https://api.openalex.org/works", {
-        "filter": f"locations.source.id:{sid},from_publication_date:{since}",
+        "filter": f"locations.source.id:{sid},from_publication_date:{since},"
+                  f"primary_topic.field.id:{config.OPENALEX_FINANCE_FIELD}",
         "per-page": 100,
         "sort": "publication_date:desc",
     }, log)
-    return [_oa_item(w, f"{label} (via OpenAlex)", 3)
-            for w in r.json().get("results", [])]
+    works = r.json().get("results", [])
+    kept = [w for w in works if _oa_is_econ(w)]
+    if len(kept) < len(works):
+        log(f"[openalex] '{label}': dropped {len(works) - len(kept)} works "
+            f"outside economics and finance")
+    return [_oa_item(w, f"{label} (via OpenAlex)", 3) for w in kept]
+
+
+def _oa_is_econ(w: dict) -> bool:
+    """OpenAlex's own field for the work is Economics, Econometrics & Finance."""
+    fid = ((w.get("primary_topic") or {}).get("field") or {}).get("id") or ""
+    return str(fid).rstrip("/").rsplit("/", 1)[-1] == config.OPENALEX_FINANCE_FIELD
 
 
 def openalex_preprints(log) -> list[dict]:

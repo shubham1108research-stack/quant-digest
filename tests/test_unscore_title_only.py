@@ -4,10 +4,12 @@ import json
 import pathlib
 import sqlite3
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
+import prune  # noqa: E402
 import unscore_title_only  # noqa: E402
 
 ABSTRACT = ("We study time-series momentum in futures markets across asset classes "
@@ -61,7 +63,55 @@ def test_real_run_clears_only_the_post():
     assert unscore_title_only.run(con, dry_run=False)["cleared"] == 0
 
 
+def test_scores_listed_as_unread_are_cleared_once():
+    days = json.loads(unscore_title_only.UNREAD.read_text(encoding="utf-8"))
+    uid = days["2026-12-25"][0]
+    said = {**SCORE, "summary": "Off-topic; engineering paper."}      # does not own up
+    for extra, cleared in (({}, 1), ({"scored_on": "2026-12-27"}, 0), ({"scored_by": "openai"}, 0)):
+        con = _db()
+        con.execute("DELETE FROM items")
+        con.execute("INSERT INTO items VALUES (?,?,?)",
+                    (uid, "A paper", json.dumps({"abstract": ABSTRACT, "doi": "10.1/y", **said, **extra})))
+        assert unscore_title_only.run(con, dry_run=False)["cleared"] == cleared, extra
+        assert ("rank_score" in _meta(con, uid)) == (not cleared)
+
+
+def test_daily_files_without_codes_were_not_opened():
+    with tempfile.TemporaryDirectory() as t:
+        d = pathlib.Path(t)
+        for name, recs in (("q-2026-12-26-01.json", [{"uid": "old"}]),          # its own list
+                           ("q-2026-12-27-01.json", [{"uid": "a"}, {"uid": "b 3fa9c1"}]),
+                           ("q-2026-12-28-01.json", [{"uid": "c", "read": ""}, {"uid": "d", "read": "3fa9c1"}]),
+                           ("rescore-claude-2026-12-28.json", [{"uid": "e"}])):
+            (d / name).write_text(json.dumps(recs), encoding="utf-8")
+        assert unscore_title_only.unopened(d) == {"a", "c"}
+
+
+def test_a_cleared_paper_is_not_then_hidden_for_having_no_text():
+    """Clearing removes the summary; prune runs next and hides papers with no
+    text. A journal paper without an abstract must survive both."""
+    con = _db()
+    con.execute("DELETE FROM items")
+    src = "journal:Journal of Portfolio Management"
+    title = "Global Momentum Strategies"
+    con.execute("INSERT INTO items VALUES (?,?,?)", ("doi:10.1/j", title, json.dumps(
+        {"source": src, "doi": "10.1/j", **SCORE, "summary": "Momentum (rated on title only)"})))
+    assert unscore_title_only.run(con, dry_run=False)["cleared"] == 1
+    m = _meta(con, "doi:10.1/j")
+    assert "summary" not in m and "rank_score" not in m
+    assert prune.reason_for(title, m, "2027-04-30") == ""
+    # a paper that never had any text is still hidden
+    assert prune.reason_for(title, {"source": src}, "2027-04-30") == "no_text"
+    # and clearing a score does not shield another science from the open feeds
+    assert prune.reason_for("Design of a microstrip antenna for heavy metal detection", {
+        "source": "SSRN (via OpenAlex)", "unscored_title_only": "2026-12-30"},
+        "2027-04-30").startswith("off_scope_")
+
+
 if __name__ == "__main__":
     test_dry_run_changes_nothing()
     test_real_run_clears_only_the_post()
+    test_scores_listed_as_unread_are_cleared_once()
+    test_daily_files_without_codes_were_not_opened()
+    test_a_cleared_paper_is_not_then_hidden_for_having_no_text()
     print("ok")

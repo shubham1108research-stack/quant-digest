@@ -47,7 +47,6 @@ DOCS = ROOT / "docs"
 OUT = DOCS / "connector"
 SUM_SHARD = 512
 QUEUE_MAX = 2000          # claude_queue.MAX_RECORDS: no routine reads further
-ABSTRACT_MAX = 6000
 FIELDS = ["uid", "title", "authors", "date", "source", "url", "score",
           "relevance_category", "topic", "sleeves", "unverified"]
 
@@ -71,10 +70,10 @@ def _authors(v):
 def write_queue(build, out=None):
     """docs/connector/queue.json from state.db. Best-effort: with no state.db the
     connector simply has no queued papers to describe, which it reports."""
+    import claude_queue
     out = out or OUT
     rows = {}
     try:
-        import claude_queue
         import store
         con = store.connect()
         try:
@@ -90,7 +89,8 @@ def write_queue(build, out=None):
             "date": str(m.get("date") or "")[:10], "first_seen": fs[:10],
             "source": (m.get("source") or "")[:60], "url": m.get("url") or "",
             "doi": m.get("doi") or "",
-            "abstract": (m.get("abstract") or "").strip()[:ABSTRACT_MAX],
+            "abstract": (m.get("abstract") or "").strip()[:claude_queue.ABSTRACT_MAX],
+            "read_code": claude_queue.read_code(uid, m.get("abstract")),
         }
     (out / "queue.json").write_text(json.dumps(
         {"build": build, "n": len(rows), "outstanding": len(pend), "rows": rows},

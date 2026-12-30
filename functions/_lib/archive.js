@@ -204,6 +204,7 @@ export async function queued(env, D, uid) {
     date: q.date || "", venue: q.source || "", url: q.url || "", doi: q.doi || "",
     score: null, category: "", topic: "", sleeves: [], has_fulltext: false,
     queued: true, first_seen: q.first_seen || "", summary: "", abstract: q.abstract || "",
+    read_code: q.read_code || "",
     note: "Not scored yet: this paper is in the daily scoring queue, so it has no score, "
       + "summary or full text, and search_papers does not return it.",
   };
