@@ -61,3 +61,55 @@ def test_a_held_unscored_paper_is_left_alone(tmp_path, monkeypatch):
     rows = dict(con.execute("SELECT uid, meta FROM items"))
     assert rows["doi:10.2139/ssrn.1"] == held
     assert json.loads(rows["doi:10.2139/ssrn.2"])["scored_by"] == "claude"
+
+
+def test_abstract_falls_back_and_uses_the_published_version(monkeypatch):
+    """OpenAlex is asked about the named DOI first; Semantic Scholar gets only
+    what OpenAlex did not have."""
+    long = "carry returns " * 15
+    monkeypatch.setattr(h.time, "sleep", lambda s: None)
+    monkeypatch.setattr(h.fill_abstracts, "from_openalex", lambda d: {"10.1/pub": "openalex " + long})
+    asked = []
+    monkeypatch.setattr(h, "_post", lambda c: asked.append(c) or [{"abstract": "s2 " + long}, None])
+    got = h.other_abstracts({"10.2/a": ["10.1/pub", "10.2/a"], "10.2/b": ["10.2/b"], "10.2/c": ["10.2/c"]})
+    assert asked == [["10.2/b", "10.2/c"]]
+    assert got["10.2/a"].startswith("openalex") and got["10.2/b"].startswith("s2")
+    assert "10.2/c" not in got
+
+
+def test_named_source_replaces_crossref_and_held_versions_are_skipped(tmp_path, monkeypatch, capsys):
+    """abstract_doi marks a Crossref abstract as missing or wrong, so Crossref's
+    is never stored; and a paper whose published version is held is not added."""
+    import json
+    import sqlite3
+    import store
+
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE items (uid TEXT PRIMARY KEY, title TEXT, source TEXT, section TEXT,"
+                " area TEXT, url TEXT, meta TEXT, first_seen TEXT DEFAULT (date('now')))")
+    con.execute("INSERT INTO items (uid, title, meta) VALUES ('doi:10.1/held', 'Published title', '{}')")
+    lv = {"level": 2, "why": ""}
+    base = {"relevance": lv, "relevance_category": "core_fit", "generality": lv,
+            "contribution": {**lv, "provisional": True}, "novelty_type": "empirical", "testability": lv,
+            "antecedent_match": "ambiguous", "sleeves": ["carry"], "tags": [], "desk_fit": lv,
+            "topic": "Asset Pricing & Factor Models", "summary": "s"}
+    recs = [{**base, "i": 1, "uid": "doi:10.2139/ssrn.1", "abstract_doi": "10.2139/ssrn.1"},
+            {**base, "i": 2, "uid": "doi:10.2139/ssrn.2", "abstract_doi": "10.1/held"}]
+    f = tmp_path / "history_scores_t.json"
+    f.write_text(json.dumps(recs))
+    works = {}
+    for n in (1, 2):
+        w = _w((2015,), abstract="wrong paper " * 15)
+        w.update(DOI=f"10.2139/ssrn.{n}", title=[f"Working title {n}"])
+        works[f"10.2139/ssrn.{n}"] = w
+    monkeypatch.setattr(h, "fetch", lambda dois: works)
+    monkeypatch.setattr(h.oa, "preflight", lambda log: True)
+    monkeypatch.setattr(h, "other_abstracts", lambda want: {d: "right paper " * 15 for d in want})
+    monkeypatch.setattr(store, "connect", lambda: con)
+    monkeypatch.setattr(sys, "argv", ["x", str(f)])
+    h.main()
+    rows = dict(con.execute("SELECT uid, meta FROM items"))
+    assert set(rows) == {"doi:10.1/held", "doi:10.2139/ssrn.1"}
+    assert "right paper" in json.loads(rows["doi:10.2139/ssrn.1"])["abstract"]
+    assert "wrong paper" not in rows["doi:10.2139/ssrn.1"]
+    assert "'published version already held': 1" in capsys.readouterr().out
