@@ -198,7 +198,7 @@
     return out.join('\n');
   }
 
-  var MODE_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Literature review', build: 'Build note', explain: 'Paper explained', implement: 'Implementation spec', cvreview: 'CV review', cvprep: 'Interview prep' };
+  var MODE_LABEL = { council: 'Council', analyse: 'Analysis', litreview: 'Literature review', build: 'Build note', explain: 'Paper explained', implement: 'Implementation spec', cvreview: 'CV review', cvprep: 'Interview prep', pdfqa: 'PDF question', ideas: 'Strategy ideas' };
 
   // The CSS for answers inside the site AND for the saved page. The class is
   // qdans, not qa: the desktop Ask tab already uses .qa for a question block.
@@ -215,7 +215,12 @@
     '.qdans .qa-tw{overflow-x:auto;margin:.7em 0}.qdans table{border-collapse:collapse;font-size:.92em;overflow-wrap:normal}' +
     '.qdans th,.qdans td{border:1px solid rgba(127,127,127,.3);padding:.35em .6em;text-align:left;vertical-align:top}.qdans th{background:rgba(127,127,127,.1)}' +
     '.qdans .qa-tag{display:inline-block;font-size:.72em;font-weight:600;text-transform:uppercase;letter-spacing:.04em;padding:.05em .4em;border-radius:4px;vertical-align:.12em}' +
-    '.qdans .qa-archive{background:rgba(38,162,105,.16);color:#1d7a50}.qdans .qa-new{background:rgba(229,165,10,.18);color:#8a5a00}';
+    '.qdans .qa-archive{background:rgba(38,162,105,.16);color:#1d7a50}.qdans .qa-new{background:rgba(229,165,10,.18);color:#8a5a00}' +
+    // strategy ideas: one card per idea, with the four parts to read first set apart
+    '.qdans .qi{border:1px solid rgba(127,127,127,.35);border-top:4px solid #2a7f7a;border-radius:10px;padding:1em 1.1em .7em;margin:1.6em 0}' +
+    '.qdans .qi>h2{margin:0 0 .5em}.qdans .qi h3{margin:1.1em 0 .3em}' +
+    '.qdans .qi-key{border-left:3px solid #2a7f7a;background:rgba(42,127,122,.08);border-radius:0 8px 8px 0;padding:.6em .9em;margin:.7em 0}' +
+    '.qdans .qi-key>h3{margin:0 0 .3em;font-size:.8em;text-transform:uppercase;letter-spacing:.07em;color:#2a7f7a}';
 
   // ------------------------------------------------- papers from outside
   // Every paper a background answer labels [new], once each, so the page can
@@ -292,6 +297,86 @@
     }).join('') + '</ol>' : '';
   }
 
+  // A strategy-scout note, laid out for reading: each "## 1. Name" section is a
+  // card, and its Hypothesis, Signal, Data and Anchor papers parts are set apart
+  // (.claude/commands/strategy-scout.md writes them). Headings are found in the
+  // Markdown, outside code blocks. Older notes are brought
+  // to the same parts first (modern). The PDF and .md files use the plain text, same order.
+  var KEY = /^(hypothesis|signal|data|anchor papers)\s*$/i;
+  function split(lines, mark) {                               // [[heading or '', lines], ...]
+    var out = [['', []]], fence = false;
+    lines.forEach(function (l) {
+      if (FENCE.test(l)) fence = !fence;
+      if (!fence && l.indexOf(mark) === 0) out.push([l.slice(mark.length).trim(), []]);
+      else out[out.length - 1][1].push(l);
+    });
+    return out;
+  }
+  function ideaParts(md) {
+    return split(String(md || '').replace(/\r\n?/g, '\n').split('\n'), '## ');
+  }
+  // Notes written before 2026-12-31 label their parts "- **Edge**: ..." and
+  // order them differently. This puts them under today's headings, in today's
+  // order, whenever one is shown or saved; the stored note is not touched. No
+  // text is dropped: a label merged into a part (In the book -> Risks) stays as
+  // a bold lead-in, and a section without the expected labels is left alone.
+  var PARTS = ['Hypothesis', 'Signal', 'Data', 'Anchor papers', 'Trade', 'Economics', 'Risks', 'Test plan', 'Verdict'];
+  var OLD = { 'edge': 0, 'thesis': 0, 'signal construction': 1, 'signal': 1, 'data': 2, 'universe and data': 2, 'evidence': 3,
+    'expression': 4, 'portfolio': 4, 'conditioning and sizing': 4, 'economics': 5, 'costs and capacity': 5, 'in the book': 6,
+    'fit with a cta book': 6, 'what the sceptic says': 6, 'risks and failure modes': 6, 'research plan': 7, 'first test': 7,
+    'effort': 8, 'confidence': 8, 'effort and confidence': 8 };
+  var FIRST = /^(edge|thesis|signal construction|signal|data|universe and data|evidence|expression|economics|research plan|first test)$/;
+  var LABEL = /^ ?(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*([^*]+?)[.:]?\*\*\s*[.:]?|#{3,4}\s+([^:]+?)\s*:?\s*$)\s*(.*)$/;
+  function modern(md) {
+    return ideaParts(md).map(function (s) {
+      var head = s[0] ? '## ' + s[0] + '\n' : '', same = head + s[1].join('\n'), fence = false, cur = null, tail = [], intro = [], got = [];
+      if (!/^\d+\.\s/.test(s[0])) return same;
+      s[1].forEach(function (l) {
+        if (FENCE.test(l)) fence = !fence;
+        else if (!fence) {
+          if (tail.length || /^#{2,3}\s+rejected/i.test(l)) { tail.push(l.replace(/^#+\s+(?=rejected)/i, '## ')); return; }
+          var m = LABEL.exec(l), k = m && String(m[1] || m[2]).trim().toLowerCase();
+          if (m && OLD.hasOwnProperty(k)) {
+            // the part's own label becomes its heading; any other stays in the text
+            var body = FIRST.test(k) ? m[3] : m[1] ? l.replace(/^ ?(?:[-*+]|\d+[.)])\s+/, '') : '**' + m[2] + '**';
+            cur = [body, []]; (got[OLD[k]] = got[OLD[k]] || []).push(cur);
+            return;
+          }
+        }
+        if (tail.length) tail.push(l); else (cur ? cur[1] : intro).push(l);
+      });
+      var end = tail.length ? '\n' + tail.join('\n') : '';
+      if (!got[0] || !got[1]) return end ? head + s[1].slice(0, s[1].length - tail.length).join('\n') + end : same;
+      return head + intro.join('\n').trim() + '\n' + PARTS.map(function (name, i) {
+        return !got[i] ? '' : '\n### ' + name + '\n' + got[i].map(function (c) {
+          var pad = c[1].filter(function (l) { return l.trim(); }).reduce(function (a, l) { return Math.min(a, indent(l)); }, 99);
+          return (c[0] + '\n' + c[1].map(function (l) { return l.slice(pad === 99 ? 0 : Math.min(pad, indent(l))); }).join('\n')).trim();
+        }).join('\n\n') + '\n';
+      }).join('') + end;
+    }).join('\n');
+  }
+  function textOf(n) { return n.mode === 'ideas' ? modern(n.verdict) : n.verdict; }
+  function ideasHtml(md, o, ids) {
+    return ideaParts(md).map(function (s) {
+      var head = s[0] ? '## ' + s[0] + '\n' : '', num = /^(\d+)\.\s/.exec(s[0]);
+      if (!num) return toHtml(head + s[1].join('\n'), o);
+      return '<section class="qi"' + (ids ? ' id="idea-' + num[1] + '"' : '') + '>' + toHtml(head, o) +
+        split(s[1], '### ').map(function (p) {
+          var h = toHtml((p[0] ? '### ' + p[0] + '\n' : '') + p[1].join('\n'), o);
+          return KEY.test(p[0]) ? '<div class="qi-key">' + h + '</div>' : h;
+        }).join('\n') + '</section>';
+    }).join('\n');
+  }
+  function contents(md) {
+    var li = ideaParts(md).map(function (s) {
+      var m = /^(\d+)\.\s+(.*)$/.exec(s[0]);
+      return m ? '<li value="' + m[1] + '"><a href="#idea-' + m[1] + '">' + inline(m[2], {}).replace(/<\/?a\b[^>]*>/g, '') + '</a></li>' : '';
+    }).join('');
+    return li ? '<nav><ol>' + li + '</ol></nav>' : '';
+  }
+  // the main text of a saved answer, as the site shows it
+  function noteHtml(n) { return n.mode === 'ideas' ? ideasHtml(textOf(n), citeOf(n)) : toHtml(n.verdict, {}); }
+
   // A complete, self-contained HTML page for one answer.
   function page(n) {
     var title = String(n.question || 'Answer'), o = citeOf(n);
@@ -299,6 +384,7 @@
       return '<details><summary>' + esc(x.role) + '</summary><div class="qdans">' + toHtml(x.answer, o) + '</div>' +
         (x.rebuttal ? '<h3>Rebuttal</h3><div class="qdans">' + toHtml(x.rebuttal, o) + '</div>' : '') + '</details>';
     }).join('');
+    var ideas = n.mode === 'ideas';
     return '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>' + esc(title.slice(0, 120)) + '</title><style>' + CSS +
@@ -307,8 +393,11 @@
       'h1{font-size:1.55em;line-height:1.25;margin:.2em 0 .3em}.meta{color:#777;font:13px/1.4 system-ui,sans-serif;margin-bottom:1.6em}' +
       'details{border-top:1px solid rgba(127,127,127,.3);padding:.6em 0}summary{cursor:pointer;font:600 15px system-ui,sans-serif}' +
       '.sec{font:600 12px system-ui,sans-serif;text-transform:uppercase;letter-spacing:.08em;color:#777;margin:2.2em 0 .4em}' +
+      (ideas ? 'body{max-width:60em;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:15px}nav{font-size:.95em;margin:0 0 1.5em}nav a{color:#2a7f7a}' +
+        '@media print{.qdans .qi{break-before:page;border-left:0;border-right:0;border-bottom:0}}' : '') +
       '</style></head><body><h1>' + esc(title) + '</h1><div class="meta">' + esc(metaLine(n)) + '</div>' +
-      '<div class="qdans">' + toHtml(n.verdict, o) + sourcesHtml(n) + '</div>' +
+      (ideas ? contents(n.verdict) : '') +
+      '<div class="qdans">' + (ideas ? ideasHtml(textOf(n), o, true) : toHtml(n.verdict, o)) + sourcesHtml(n) + '</div>' +
       (sp ? '<div class="sec">Council members</div>' + sp : '') + '</body></html>\n';
   }
 
@@ -327,7 +416,7 @@
     }).join('\n').trim();
   }
   function markdown(n) {
-    var out = ['# ' + String(n.question || 'Answer').replace(/\s+/g, ' '), '_' + metaLine(n) + '_', mdBody(n.verdict, 0)];
+    var out = ['# ' + String(n.question || 'Answer').replace(/\s+/g, ' '), '_' + metaLine(n) + '_', mdBody(textOf(n), 0)];
     if ((n.sources || []).length) out.push('## Sources', n.sources.map(function (x, i) {
       var t = String(x.title || x.url || 'Untitled').replace(/([\[\]])/g, '\\$1');
       return (i + 1) + '. ' + (x.url ? '[' + t + '](' + x.url + ')' : t) + (x.isNew ? ' [new]' : '') + (srcTail(x) ? ' — ' + srcTail(x) : '');
@@ -482,7 +571,7 @@
     };
     var body = [{ text: runs(title, { bold: true, fontSize: 19 }, used), margin: [0, 0, 0, 5] },
       { text: runs(metaLine(n), { fontSize: 8.5, color: '#777777' }, used), margin: [0, 0, 0, 12] }]
-      .concat(conv(toHtml(n.verdict, o) + sourcesHtml(n)));
+      .concat(conv(toHtml(textOf(n), o) + sourcesHtml(n)));
     (n.specialists || []).forEach(function (x, i) {
       if (!i) body.push(head('Council members', 16, 18));
       body = body.concat([head(String(x.role), 14, 12, '#0c5c4a')], conv(toHtml(x.answer, o)));
@@ -516,6 +605,7 @@
   // ----------------------------------------------------------------- saving
   function fileName(n, ext) {
     var s = String(n.question || 'answer').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+    if (n.mode === 'ideas' && n.at) s = String(n.at).slice(0, 10) + '-' + s;   // four runs a day: keep them in order
     return (s || 'answer') + '.' + ext;
   }
   function anchor(blob, name) {
@@ -559,5 +649,5 @@
     document.head.insertBefore(tag, document.head.firstChild);
   }
 
-  var api = window.QDAnswer = { html: toHtml, page: page, markdown: markdown, pdfBlob: pdfBlob, download: download, press: press, newPapers: newPapers, label: MODE_LABEL, resolve: null };
+  var api = window.QDAnswer = { html: toHtml, note: noteHtml, page: page, markdown: markdown, pdfBlob: pdfBlob, download: download, press: press, newPapers: newPapers, label: MODE_LABEL, resolve: null };
 })();

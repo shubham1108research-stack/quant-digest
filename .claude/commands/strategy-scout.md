@@ -45,24 +45,32 @@ Now argue against each survivor as a sceptical portfolio manager and as a statis
 The five should differ in mechanism, not only in market, and at least two should be relative value.
 
 ## 5. Write it
-Clean Markdown (the site renders it and offers PDF / HTML downloads). No `# ` title, no raw HTML.
-- Keep the whole note under 35,000 characters. Write for a specialist: no definitions of standard terms, no generic risk lists.
-- Start with `## At a glance`: one line on the theme chosen, then a table | # | Idea | Expression | Horizon | Net Sharpe (est.) | Corr. to trend / carry (est.) | Confidence |, then one line naming the idea you would work on first and why.
-- Then one section per idea, `## 1. <specific idea name>` onwards (these headings are how later runs know what was proposed):
-  - **Edge**: the mechanism, who is on the other side, why it persists, and what is new here compared with the papers.
-  - **Expression**: the structure, hedge ratios and instruments, and the alternative you rejected.
-  - **Signal construction**: formulas, inputs, normalisation, and how signals combine; every timestamp (observed, released, traded), so there is no look-ahead. Mark each parameter as from a paper (with section) or your choice (with the reason and the range to test).
-  - **Conditioning and sizing**: the on / off / cut rule, risk budget, and stop or de-risking logic.
-  - **Evidence**: papers linked `[Title](url) (year) [archive]` or `[new]` with the `doi:` / `arxiv:` uid in backticks, key numbers quoted with their section, what happened after publication, and the strongest evidence against.
-  - **Economics**: the item 7 arithmetic.
-  - **In the book**: what it adds to trend plus carry, and its expected behaviour in 2008, March 2020 and 2022. Say whether that comes from data or from reasoning.
-  - **What the sceptic says**: the best objection, and your answer to it.
-  - **Research plan**: the first test in pseudocode in a fenced block, the placebo or falsification test, the residual test against trend, carry, beta and duration, and the numeric result that kills it, fixed in advance.
-  - **Data**: exact series, vendor, start date and point-in-time availability; flag anything that is hard to get.
-  - **Effort** and **Confidence** (Low / Medium / High, with one reason).
-- Then `### Rejected`: the three to five most tempting candidates you killed, one line each with the reason.
-- End with `## Papers`: every paper cited, linked and labelled `[archive]` or `[new]`.
+Clean Markdown. The site lays it out as one card per idea and offers it as an HTML, .md and PDF file, so the headings below are a fixed format: use exactly these names, in this order. No `# ` title, no raw HTML.
+
+**Style.** The reader should get each idea from its first four parts in a minute.
+- Short sentences, one point per bullet, numbers with units. Tables only where the format below asks for one. No paragraph over three sentences.
+- Write for a specialist: no definitions of standard terms, no generic risk lists. Expand an uncommon abbreviation once.
+- Keep the whole note under 30,000 characters. Cut words, not the parts.
 - Where you could not confirm a setting, say "not confirmed" instead of guessing.
+
+**Start with `## At a glance`**: one line on the theme chosen, then a table | # | Idea | Hypothesis in one line | Trade | Horizon | Net Sharpe (est.) | Confidence |, then one line naming the idea you would work on first and why.
+
+**Then one section per idea**, `## 1. <specific idea name>` onwards (later runs read these headings to know what was proposed), each with these `### ` parts:
+
+- `### Hypothesis`: two or three sentences. First the claim, in a form a test can reject: "When <state>, <instrument or spread> earns <sign and rough size> over <horizon>, because <who> must <do what>." Then who is on the other side and why they keep paying. Then what is new compared with the anchor papers.
+- `### Signal`: numbered steps from raw input to position: input, transformation, combination, entry, exit. Give the formula in a fenced block. State when each input is observed, released and traded, so there is no look-ahead. End with a table | Parameter | Value | From | Range to test |, where From is the paper and section, or "my choice" with the reason.
+- `### Data`: a table | Series | Source / ticker | From | Frequency | Release lag, point-in-time? | Access |, one row per series the signal, the trade and the test need. Under Access say free, vendor or hard to get. If one is hard to get, name the fallback.
+- `### Anchor papers`: a table | Paper | What it shows | Read | Used here for |, two to four rows, the papers the idea stands on. Paper is `[Title](url) (year) [archive]` or `[new]`, with the `doi:` / `arxiv:` uid in backticks. What it shows gives the key number and its section. Read is "full text" or "abstract only". Below the table, one line on what happened after publication and one on the strongest evidence against.
+- `### Trade`: the structure, instruments and hedge ratios; the on / off / cut rule; risk budget and de-risking; and the obvious alternative you rejected.
+- `### Economics`: the item 7 arithmetic, then the estimated correlation to trend and to carry.
+- `### Risks`: the sceptic's best objection and your answer; expected behaviour in 2008, March 2020 and 2022, saying whether that comes from data or from reasoning.
+- `### Test plan`: the first test in pseudocode in a fenced block, the placebo or falsification test, the residual test against trend, carry, beta and duration, and the numeric result that kills it, fixed in advance.
+- `### Verdict`: one line: effort, confidence (Low / Medium / High) with one reason, and whether the signal is on today if you could check.
+
+**Then** `## Rejected`: the three to five most tempting candidates you killed, one line each with the reason.
+**End with** `## Papers`: every paper cited, linked and labelled `[archive]` or `[new]`.
+
+Before saving, check that every idea has all nine parts under these exact headings.
 
 ## 6. Save
 - If you found `[new]` papers worth adding, call `suggest_papers` once with them.

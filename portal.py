@@ -3373,8 +3373,11 @@ function councilNoteBody(n){
   const nw=window.QDAnswer&&QDAnswer.newPapers?QDAnswer.newPapers(n):[];
   const news=nw.length?`<div class="srch osh">New papers in this answer <span class="n">\u00b7 ${nw.length} not in your archive when it was written</span></div>`
     +nw.map(x=>outsideCard(Object.assign({authors:'',venue:'',cites:0},x))).join(''):'';
-  return `${qaFmt(n.verdict)}${sp}${news}
-    <div class="cfoot">${(n.cited_uids||[]).length} papers cited \u00b7 ${window.QDAnswer?[['pdf','Download PDF'],['md','Download .md'],['html','Download HTML']].map(f=>`<button class="dlbtn" data-cdl="${esc(n.id)}" data-fmt="${f[0]}">${f[1]}</button> `).join(''):''}<button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
+  const dls=window.QDAnswer?[['html','Download HTML'],['md','Download .md'],['pdf','Download PDF']].map(f=>`<button class="dlbtn" data-cdl="${esc(n.id)}" data-fmt="${f[0]}">${f[1]}</button> `).join(''):'';
+  // strategy ideas: laid out as cards, with the files offered at the top
+  const ideas=n.mode==='ideas'&&window.QDAnswer&&QDAnswer.note;
+  return `${ideas?`<div class="cfoot" style="margin:0 0 12px">${dls}</div><div class="qdans">${QDAnswer.note(n)}</div>`:qaFmt(n.verdict)}${sp}${news}
+    <div class="cfoot">${(n.cited_uids||[]).length} papers cited \u00b7 ${ideas?'':dls}<button class="cdel" data-cdel="${esc(n.id)}">delete</button></div>`;
 }
 function councilCard(n){
   const d=String(n.at||'').slice(0,16).replace('T',' ');
