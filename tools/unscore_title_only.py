@@ -85,6 +85,12 @@ def run(con, dry_run: bool, also=()) -> collections.Counter:
             n["cleared, was scored unread from Dec 24 on"] += 1
         n["cleared, was scored by " + (m.get("scored_by") or "an older model")] += 1
         n["cleared, was " + str(m.get("relevance_category") or "?")] += 1
+        ab = (m.get("abstract") or "").strip()
+        if not ab or store.is_junk_abstract(ab, title or ""):
+            n["cleared, no abstract to reread"] += 1
+            n["cleared, no abstract, was " + str(m.get("relevance_category") or "?")] += 1
+            if scoring.implementable(m):
+                n["cleared, no abstract, counted as desk"] += 1
         if dry_run:
             continue
         for k in CLEAR:
