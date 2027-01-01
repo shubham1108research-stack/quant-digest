@@ -29,11 +29,11 @@ import time
 from collections import Counter
 
 import requests
-import oa as oa_auth   # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config    # noqa: E402
+import oa as oa_auth   # noqa: E402
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    "docs", "watchlist.json")
