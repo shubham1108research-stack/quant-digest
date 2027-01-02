@@ -950,6 +950,7 @@ table.cot td.p{width:26%}
 #toast.on{opacity:1;transform:translate(-50%,0);}
 @media (prefers-reduced-motion:reduce){#toast{transition:none;}}
 .tagbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0 0;}
+.tagbar[hidden]{display:none;}
 .tag{display:inline-flex;align-items:center;gap:0;font-family:var(--sans);font-size:11.5px;
   font-weight:650;letter-spacing:.02em;color:var(--muted);background:var(--panel);
   border:1px solid var(--line);border-radius:999px;padding:4px 11px;cursor:pointer;

@@ -41,3 +41,10 @@ def test_data_from_today_is_called_today_all_day(name):
           f"R.push({expr});}}console.log(R.join())")
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "0,0,0,1,1"
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_sleeve_filters_can_be_hidden(name):
+    # .tagbar sets display:flex, which beats the browser's own [hidden] rule, so
+    # the buttons stayed on tabs they do not filter (Ask, NBER, Monthly, CV)
+    assert re.search(r"^\.tagbar\[hidden\]\s*\{display:none;\}", _read(name), re.M)
